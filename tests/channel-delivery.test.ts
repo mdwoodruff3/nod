@@ -2242,7 +2242,7 @@ for (const provider of ['telegram', 'cedar'])
     verifyApprovalRoute(provider),
   );
 
-function verifyChoiceRoute(provider: string) {
+function verifyChoiceRoute(provider: string, spoken = false) {
   return async (t: TestContext) => {
     const { pool, threadId, receive, turnOf, reply, create, transport } = await outboxFixture(
       t,
@@ -2250,6 +2250,8 @@ function verifyChoiceRoute(provider: string) {
       provider,
     );
     transport.channels[0]!.supportsChoiceButtons = true;
+    transport.channels[0]!.supportsAttachments = spoken;
+    const presentation = 'Choose a synthetic label in the attached audio.';
     const interactionId = randomUUID();
     const messageId = randomUUID();
     const uncertainMessageId = randomUUID();
@@ -2286,6 +2288,19 @@ function verifyChoiceRoute(provider: string) {
       transport:
         provider === 'cedar' ? createRegisteredMessagingTransport(provider, transport) : transport,
       activeThread: async () => ({ id: threadId }),
+      ...(spoken
+        ? {
+            present: async () => presentation,
+            resolveAttachments: async () => [
+              {
+                name: 'question.ogg',
+                mimeType: 'audio/ogg',
+                size: 4,
+                read: async () => Buffer.from('test'),
+              },
+            ],
+          }
+        : {}),
       submitNewMessage: async (client, input) => {
         const turnId = randomUUID();
         await client.query(
@@ -2324,6 +2339,12 @@ function verifyChoiceRoute(provider: string) {
       };
       await reply(turnId, 'This is another message.', uncertainMessageId, 0);
       await reply(turnId, question, messageId, 1);
+      if (spoken) {
+        await pool.query('UPDATE messages SET attachments=$2 WHERE id=$1', [
+          messageId,
+          JSON.stringify([{ id: randomUUID() }]),
+        ]);
+      }
       await pool.query('UPDATE messages SET answer_choices=$2 WHERE id=$1', [
         messageId,
         JSON.stringify(choices),
@@ -2351,7 +2372,8 @@ function verifyChoiceRoute(provider: string) {
       await channels.drain();
       assert.equal(posts[0]?.interaction, undefined);
       assert.equal(posts[1]?.interaction?.id, interactionId);
-      assert.equal(posts[1]?.text, questionWithChoices(question, choices));
+      assert.equal(posts[1]?.text, spoken ? presentation : questionWithChoices(question, choices));
+      if (spoken) assert.equal(posts[1]?.attachments?.[0]?.mimeType, 'audio/ogg');
       const tap = async (target: string) => {
         nextTap = target;
         await channels.drain();
@@ -2377,6 +2399,12 @@ for (const provider of ['telegram', 'cedar'])
     { skip: !process.env.TEST_DATABASE_URL },
     verifyChoiceRoute(provider),
   );
+
+test(
+  'Telegram preserves inline choices when it presents a delivered spoken question',
+  { skip: !process.env.TEST_DATABASE_URL },
+  verifyChoiceRoute('telegram', true),
+);
 
 test(
   'a registered channel cannot route a new message to legacy consent, verification or commands',

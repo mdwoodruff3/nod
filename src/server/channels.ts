@@ -80,7 +80,7 @@ import {
   type CedarApprovalRow,
 } from './cedar-approvals.ts';
 import { gmailPriorityLabels } from './action-presentation.ts';
-import { cedarQuestion } from './cedar-questions.ts';
+import { cedarHandoffLink, cedarQuestion } from './cedar-questions.ts';
 import {
   CedarUploadFailure,
   checkCedarUploadRequest,
@@ -2721,7 +2721,10 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
         supportsButton(row.provider, 'supportsChoiceButtons') &&
         !approval &&
         !row.browser_handoff &&
-        text === formattedQuestion.trim()
+        (text === formattedQuestion.trim() ||
+          (row.provider === 'telegram' &&
+            !cedarHandoffLink(formattedQuestion) &&
+            !channelText(formattedQuestion).artifact))
           ? await pendingChannelInteraction(pool, row.message_id)
           : undefined;
       const post = (database: Pool | PoolClient) => {
