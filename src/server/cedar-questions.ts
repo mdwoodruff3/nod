@@ -1,0 +1,36 @@
+import { createHash } from 'node:crypto';
+import { answerChoicesSchema, type AnswerChoices } from '../shared/answer-choices.ts';
+import { channelText } from './channel-text.ts';
+import { confirmationText } from './communication.ts';
+
+export function cedarQuestion(text: string, answerChoices: unknown) {
+  const question = text.trim();
+  let choices: AnswerChoices | null = null;
+  if (answerChoices !== null) {
+    const parsed = answerChoicesSchema.safeParse(answerChoices);
+    if (!parsed.success) return;
+    choices = parsed.data;
+  }
+  if (!question || Buffer.byteLength(question) > 4000) return;
+  const lines = [
+    question,
+    ...(choices?.options.flatMap(({ label, description }) =>
+      description === undefined ? [label] : [label, description],
+    ) ?? []),
+  ];
+  if (
+    lines.some(
+      (line) =>
+        confirmationText(line) !== line ||
+        channelText(line).text !== line ||
+        /\/api\/apps\/(?:callback|connect|setup)(?:[/?#]|$)/iu.test(line) ||
+        /^\[[^\]\r\n]+\]\(<https?:\/\/[^<>\s]+>\)$/iu.test(line),
+    )
+  )
+    return;
+
+  const digest = createHash('sha256')
+    .update(JSON.stringify([question, choices]))
+    .digest('hex');
+  return { question, choices, digest };
+}
