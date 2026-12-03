@@ -3,6 +3,15 @@ import { answerChoicesSchema, type AnswerChoices } from '../shared/answer-choice
 import { channelText } from './channel-text.ts';
 import { confirmationText } from './communication.ts';
 
+export function cedarHandoffLink(text: string) {
+  return (
+    channelText(text).secureAction ||
+    /\/api\/apps\/(?:callback|connect|setup)(?:[/?#]|$)/iu.test(text) ||
+    /\/payments\/[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}\b/iu.test(text) ||
+    /^\[[^\]\r\n]+\]\(<https?:\/\/[^<>\s]+>\)$/iu.test(text.trim())
+  );
+}
+
 export function cedarQuestion(text: string, answerChoices: unknown) {
   const question = text.trim();
   let choices: AnswerChoices | null = null;
@@ -23,8 +32,7 @@ export function cedarQuestion(text: string, answerChoices: unknown) {
       (line) =>
         confirmationText(line) !== line ||
         channelText(line).text !== line ||
-        /\/api\/apps\/(?:callback|connect|setup)(?:[/?#]|$)/iu.test(line) ||
-        /^\[[^\]\r\n]+\]\(<https?:\/\/[^<>\s]+>\)$/iu.test(line),
+        cedarHandoffLink(line),
     )
   )
     return;

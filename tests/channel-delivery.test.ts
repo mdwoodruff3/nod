@@ -2162,7 +2162,7 @@ function verifyApprovalRoute(provider: string) {
         'unavailable',
         'unavailable',
         'recorded',
-        'answered',
+        provider === 'telegram' ? 'answered' : 'unavailable',
       ]);
       assert.equal(sent[0]?.text, question);
       assert.deepEqual(sent[0]?.approval, { approve: 'Formular senden', decline: 'Abbrechen' });
@@ -2183,7 +2183,8 @@ function verifyApprovalRoute(provider: string) {
       await tap();
       approved = false;
       await tap();
-      assert.deepEqual(acknowledgements.slice(-2), ['expired', 'expired']);
+      const stale = provider === 'telegram' ? 'expired' : 'unavailable';
+      assert.deepEqual(acknowledgements.slice(-2), [stale, stale]);
       assert.equal(accepted.length, 1);
       assert.equal(
         (await pool.query('SELECT status FROM approvals WHERE id=$1', [staleApproval])).rows[0]

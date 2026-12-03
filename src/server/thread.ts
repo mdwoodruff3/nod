@@ -1,3 +1,4 @@
+import { cedarHandoffLink } from './cedar-questions.ts';
 import {
   mapFrame,
   pictureAlt,
@@ -874,8 +875,8 @@ export async function canReplyToCedarMessage(
   threadId: string,
   messageId: string,
 ) {
-  const target = await client.query(
-    `SELECT 1 FROM messages m JOIN threads th ON th.id=m.thread_id AND th.owner_id=m.owner_id
+  const target = await client.query<{ text: string }>(
+    `SELECT m.text FROM messages m JOIN threads th ON th.id=m.thread_id AND th.owner_id=m.owner_id
      LEFT JOIN turns u ON u.id=m.turn_id AND u.owner_id=m.owner_id
      WHERE m.id=$1 AND m.owner_id=$2 AND m.thread_id=$3
        AND m.role='assistant' AND m.hidden_at IS NULL AND m.created_at>=COALESCE(th.chat_cleared_at,'-infinity')
@@ -886,7 +887,8 @@ export async function canReplyToCedarMessage(
      FOR SHARE OF m`,
     [messageId, ownerId, threadId],
   );
-  return Boolean(target.rowCount);
+  const message = target.rows[0];
+  return Boolean(message && !cedarHandoffLink(message.text));
 }
 
 export async function submitNewChannelMessage(
