@@ -2401,7 +2401,7 @@ for (const provider of ['telegram', 'cedar'])
   );
 
 test(
-  'Telegram preserves inline choices when it presents a delivered spoken question',
+  'Telegram forwards choice metadata for a presented spoken question',
   { skip: !process.env.TEST_DATABASE_URL },
   verifyChoiceRoute('telegram', true),
 );
