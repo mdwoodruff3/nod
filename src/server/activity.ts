@@ -1,5 +1,6 @@
 import type { Pool } from 'pg';
 import { parse as parseDomain } from 'tldts';
+import { shorten } from '../shared/text.ts';
 import type { Activity } from '../shared/contracts.ts';
 import { events, type ServerEvent } from './events.ts';
 import { logFailure } from './failure-log.ts';
@@ -8,6 +9,7 @@ import { toolTitle } from './action-presentation.ts';
 import type { KeepAwake } from '../ports/keep-awake.ts';
 import type { MemoryCurator } from '../ports/memory-curator.ts';
 import { cedarChannel } from '../shared/cedar-channel.ts';
+import { cedarHandoffLink } from './cedar-questions.ts';
 import { channelText } from './channel-text.ts';
 import { confirmationText } from './communication.ts';
 import { labeledVerificationCode, securityCodeIn } from '../shared/verification-code.ts';
@@ -89,6 +91,7 @@ type CedarProgressContext = {
   type: 'search' | 'website' | 'connector';
   name: string;
   userMessageId: string;
+  generated?: true;
 };
 
 export type ActivitySnapshot = {
@@ -169,6 +172,7 @@ function cedarToolContext(
       !domain.domain ||
       domain.isIp ||
       domain.domain === 'ts.net' ||
+      !site.split('.').every((label) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/iu.test(label)) ||
       confirmationText(site) !== site ||
       redact(site) !== site
     )
@@ -176,10 +180,14 @@ function cedarToolContext(
     for (const [_, host] of request.text.matchAll(
       /(?<![a-z0-9._@-])([a-z0-9-]+(?:\.[a-z0-9-]+)+)(?![a-z0-9_@-]|\.[a-z0-9.-])/giu,
     )) {
-      if (host?.toLowerCase().replace(/^www\./u, '') === site.toLowerCase())
+      if (
+        host &&
+        (host.toLowerCase() === site.toLowerCase() ||
+          host.toLowerCase().replace(/^www\./u, '') === site.toLowerCase())
+      )
         return { type: 'website', name: host, userMessageId: request.id };
     }
-    return;
+    return { type: 'website', name: site, userMessageId: request.id, generated: true };
   }
   const type =
     tool === 'web search'
@@ -198,6 +206,8 @@ function cedarToolContext(
   ).exec(request.text)?.[0];
   if (matched && publicPlanStep(matched, redact) === matched)
     return { type, name: matched, userMessageId: request.id };
+  if (tool !== 'computer' && name === (type === 'search' ? detail : site))
+    return { type, name, userMessageId: request.id, generated: true };
 }
 
 function cedarProgressKind(tool: string | null, namedStep: boolean): CedarProgressKind | undefined {
@@ -275,6 +285,7 @@ const query = (
       AND m.id=anchor.id AND m.owner_id=u.owner_id AND m.thread_id=u.thread_id AND m.hidden_at IS NULL
       AND m.created_at>=COALESCE(th.chat_cleared_at,'-infinity') AND m.role='assistant'
       AND NOT starts_with(COALESCE(m.stream_id,''),'failure:')
+      AND NOT starts_with(COALESCE(m.stream_id,''),'private-handoff:')
       AND m.attachments='[]'::jsonb AND m.presentation IS NULL AND d.presentation IS NULL
       AND d.approval_delivery IS NULL AND m.answer_choices IS NULL
       AND NOT EXISTS (SELECT 1 FROM approvals ap WHERE ap.owner_id=m.owner_id AND ap.confirmation_message_id=m.id)
@@ -352,7 +363,7 @@ const toolLabels = new Map([
 
 function labelTool(tool: string, site: string | null, detail: string | null, done: boolean) {
   if (tool === 'web search' && detail)
-    return { tool: `${done ? 'Searched' : 'Searching'} “${detail}”`, site: null };
+    return { tool: `${done ? 'Searched' : 'Searching'} “${shorten(detail, 40)}”`, site: null };
   if (tool === 'fetch content' && site)
     return { tool: `${done ? 'Read' : 'Reading'} ${site}`, site: null };
   const label = done ? toolTitle(tool) : !site ? toolLabels.get(tool) : undefined;
@@ -461,7 +472,7 @@ export function createActivity({
               : undefined;
           const projected = channelText(anchor);
           if (
-            projected.secureAction ||
+            cedarHandoffLink(anchor) ||
             projected.artifact ||
             confirmationText(projected.text) !== projected.text
           )

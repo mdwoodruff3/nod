@@ -2770,19 +2770,40 @@ test(
           );
           const progress = { turnId: saved.turn_id, messageId: assistantId, kind: 'searchWeb' };
           assert.deepEqual(await readProgress(), [progress]);
-          const progressContexts = async (wire: Record<string, string> = bearer) => {
-            const response = await application.app.inject({ url: '/api/state', headers: wire });
+          const progressContexts = async (
+            wire: Record<string, string> = bearer,
+            generated = false,
+          ) => {
+            const response = await application.app.inject({
+              url: generated ? '/api/state?cedarGeneratedProgress=1' : '/api/state',
+              headers: wire,
+            });
             assert.equal(response.statusCode, 200, response.body);
             return response.json().cedarProgressContexts;
           };
-          const checkContext = (type: string, name: string) => [
+          const checkContext = (type: string, name: string, generated = false) => [
             {
               turnId: saved.turn_id,
               messageId: assistantId,
-              context: { type, name, userMessageId: message.messageId },
+              context: {
+                type,
+                name,
+                userMessageId: message.messageId,
+                ...(generated ? { generated: true } : {}),
+              },
             },
           ];
           assert.equal(await progressContexts(), undefined);
+          assert.deepEqual(
+            await progressContexts(bearer, true),
+            checkContext('search', 'private synthetic query', true),
+          );
+          assert.equal(await progressContexts(headers, true), undefined);
+          await pool.query(
+            "UPDATE turn_events SET detail='Account access token' WHERE call_id=$1",
+            [callId],
+          );
+          assert.equal(await progressContexts(bearer, true), undefined);
           await pool.query('UPDATE messages SET text=$2 WHERE id=$1', [
             message.messageId,
             'Search Lunar Calendar using Lunar Almanac and read example.com or host.ts.net.',
@@ -2797,8 +2818,13 @@ test(
             [callId],
           );
           assert.deepEqual(await progressContexts(), checkContext('website', 'example.com'));
+          await pool.query("UPDATE turn_events SET site='archive.org' WHERE call_id=$1", [callId]);
+          assert.deepEqual(
+            await progressContexts(bearer, true),
+            checkContext('website', 'archive.org', true),
+          );
           await pool.query("UPDATE turn_events SET site='host.ts.net' WHERE call_id=$1", [callId]);
-          assert.equal(await progressContexts(), undefined);
+          assert.equal(await progressContexts(bearer, true), undefined);
           await pool.query(
             "UPDATE turn_events SET summary='web search',site='hidden.example',detail='private synthetic query' WHERE call_id=$1",
             [callId],
@@ -2867,10 +2893,18 @@ test(
             appCall,
           ]);
           assert.deepEqual(await progressContexts(), checkContext('connector', 'Lunar Almanac'));
+          await pool.query("UPDATE turn_events SET site='Archive Service' WHERE call_id=$1", [
+            appCall,
+          ]);
+          assert.equal(await progressContexts(), undefined);
+          assert.deepEqual(
+            await progressContexts(bearer, true),
+            checkContext('connector', 'Archive Service', true),
+          );
           await pool.query('UPDATE messages SET hidden_at=clock_timestamp() WHERE id=$1', [
             message.messageId,
           ]);
-          assert.equal(await progressContexts(), undefined);
+          assert.equal(await progressContexts(bearer, true), undefined);
           await pool.query('UPDATE messages SET hidden_at=NULL,text=$2 WHERE id=$1', [
             message.messageId,
             message.text,

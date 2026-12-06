@@ -558,7 +558,8 @@ export async function createApp(dependencies: AppDependencies = {}) {
     return result.rows;
   }
   app.get('/api/configuration', async () => publicConfiguration());
-  app.get<{ Querystring: { cedarFileNoticeNames?: string } }>('/api/state', async (request) => {
+  type CedarStateQuery = { cedarFileNoticeNames?: string; cedarGeneratedProgress?: string };
+  app.get<{ Querystring: CedarStateQuery }>('/api/state', async (request) => {
     const existingThread = (
       await pool.query<{ id: string; at: string | null }>(
         `SELECT id,${chatClearMarkerSql} AS at
@@ -645,6 +646,19 @@ export async function createApp(dependencies: AppDependencies = {}) {
     const cedarProgress = activitySnapshot.cedarProgress?.filter(
       (item) => running.has(item.turnId) && visibleAssistantMessages.has(item.messageId),
     );
+    const cedarProgressContexts = request.headers.authorization
+      ? cedarProgress?.flatMap(({ turnId, messageId, context }) =>
+          context &&
+          (!context.generated ||
+            (request.query.cedarGeneratedProgress === '1' &&
+              visibleMessages.some(
+                (message) => message.id === messageId && message.turnId === turnId,
+              ))) &&
+          visibleUserMessages.has(context.userMessageId)
+            ? [{ turnId, messageId, context }]
+            : [],
+        )
+      : undefined;
     const [
       cedarTaskReplies,
       cedarApprovalDecisions,
@@ -701,24 +715,16 @@ export async function createApp(dependencies: AppDependencies = {}) {
             ),
           }
         : {}),
-      ...(request.headers.authorization &&
-      cedarProgress?.some(
-        ({ context }) => context && visibleUserMessages.has(context.userMessageId),
-      )
-        ? {
-            cedarProgressContexts: cedarProgress.flatMap(({ turnId, messageId, context }) =>
-              context && visibleUserMessages.has(context.userMessageId)
-                ? [{ turnId, messageId, context }]
-                : [],
-            ),
-          }
-        : {}),
+      ...(cedarProgressContexts?.length ? { cedarProgressContexts } : {}),
       ...(cedarTaskReplies?.length ? { cedarTaskReplies } : {}),
       ...(cedarApprovalDecisions?.length ? { cedarApprovalDecisions } : {}),
       ...(cedarProactiveResults?.length ? { cedarProactiveResults } : {}),
       ...(cedarFileNotices?.length
         ? {
-            cedarFileNotices: cedarFileNotices.map(({ messageId, kind }) => ({ messageId, kind })),
+            cedarFileNotices: cedarFileNotices.map(({ messageId, kind }) => ({
+              messageId,
+              kind,
+            })),
             cedarFileNoticeDetails: cedarFileNotices.flatMap(({ messageId, details }) =>
               details ? [{ messageId, ...details }] : [],
             ),

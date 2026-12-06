@@ -199,7 +199,12 @@ const delimitedTools = new Set([
   'codemode',
   'flights',
 ]);
-export function webTarget(name: string, params: unknown, redact: (text: string) => string) {
+export function webTarget(
+  name: string,
+  params: unknown,
+  redact: (text: string) => string,
+  cedar = false,
+) {
   const input = (params ?? {}) as Record<string, unknown>;
   const first = (one: unknown, many: unknown) =>
     [one, ...(Array.isArray(many) ? many : [])].find(
@@ -213,12 +218,30 @@ export function webTarget(name: string, params: unknown, redact: (text: string) 
       .replace(/["“”]/g, '')
       .replace(/\s+/g, ' ')
       .trim();
+    if (cedar)
+      return text === query && text.length <= 96 && Buffer.byteLength(text) <= 256
+        ? { detail: text }
+        : {};
     return text ? { detail: shorten(text, 40) } : {};
   }
   if (name !== 'fetch_content') return {};
   const url = first(input.url, input.urls);
   if (!url || !URL.canParse(url)) return {};
-  return { site: new URL(url).hostname.replace(/^www\./, '') };
+  const parsed = new URL(url);
+  if (cedar) {
+    if (
+      !['http:', 'https:'].includes(parsed.protocol) ||
+      parsed.username ||
+      parsed.password ||
+      redact(url) !== url ||
+      /\/(?:api\/(?:artifacts|apps\/(?:callback|connect|setup))|browser(?:-handoff)?|credential(?:s|-requests)|payments|approvals|trust|vault)(?:\/|$)/iu.test(
+        parsed.pathname,
+      )
+    )
+      return {};
+    return { site: parsed.hostname };
+  }
+  return { site: parsed.hostname.replace(/^www\./, '') };
 }
 
 function textResult(value: unknown): AgentToolResult {
@@ -706,7 +729,12 @@ export function createAgentRuntime(dependencies: {
             ? redactCommand(commandLine).slice(0, 4000)
             : undefined;
         const event = (record?: WorkspaceCommandRecord) => {
-          const web = webTarget(name, params, dependencies.redactError ?? String);
+          const web = webTarget(
+            name,
+            params,
+            dependencies.redactError ?? String,
+            context.channel === 'cedar',
+          );
           const site =
             browserTools.has(name) && sites.has(source.browserId)
               ? sites.get(source.browserId)

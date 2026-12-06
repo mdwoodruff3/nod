@@ -16346,6 +16346,26 @@ test('a web search label keeps a known secret out even when operators or quotes 
   );
   assert.deepEqual(label, { detail: 'forecast' });
   assert.doesNotMatch(JSON.stringify(label), /alpha|beta/);
+  const phrase = 'Compare northern observatory spring weather patterns';
+  assert.deepEqual(webTarget('web_search', { query: phrase }, redact, true), { detail: phrase });
+  for (const query of [
+    'password:"synthetic alpha beta" forecast',
+    'site:private.example weather',
+    'a'.repeat(97),
+  ])
+    assert.deepEqual(webTarget('web_search', { query }, redact, true), {});
+  assert.deepEqual(
+    webTarget('fetch_content', { url: 'https://www.archive.org/page' }, redact, true),
+    { site: 'www.archive.org' },
+  );
+  assert.deepEqual(
+    webTarget('fetch_content', { url: 'https://user:example@archive.org/page' }, redact, true),
+    {},
+  );
+  assert.deepEqual(
+    webTarget('fetch_content', { url: 'https://www.archive.org/payments/fixture' }, redact, true),
+    {},
+  );
   for (const emoji of ['🎉', '👨‍👩‍👧', '🇵🇹'])
     assert.deepEqual(
       webTarget('web_search', { query: `${'x'.repeat(38)}${emoji} party` }, String),

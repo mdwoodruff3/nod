@@ -70,11 +70,10 @@ Cedar reads reply and turn progress from
 the conversation. The state snapshot provides fixed progress categories for
 running owner-started Cedar turns with a visible, delivered opening message. A paired
 client can also show a checked current step from the applied task plan, a known
-app or tool category, or retry status. These labels carry no internal draft,
-tool input, account label or private handoff details. An optional search,
-site, or connector label echoes text already in the visible request from the
-same Cedar turn. Cedar shows a generic tool label when the echo cannot be
-verified. New sends use
+app or tool category, or retry status. With a visible request on the same active turn, a paired client can opt into
+the generated search phrase, public site domain, or connected service name.
+Clients using the older protocol only receive labels echoed by that request.
+Private handoffs and credential-shaped labels retain the generic tool status. New sends use
 the submitted message ID in that conversation, so Cedar can confirm delivery after a lost receipt. A retry uses
 the same ID and contents while that conversation is current. A task reply uses
 the task ID and a message delivered to Cedar. Nod continues its saved session
