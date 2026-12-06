@@ -744,16 +744,20 @@ export function createModelService(options: {
       client,
     );
     checked = undefined;
-    if (saved.changed.model)
-      capture?.({
-        event: 'setting_changed',
-        properties: { setting: 'model_selection', actor, state: 'configured' },
-      });
-    if (saved.changed.effort)
-      capture?.({
-        event: 'setting_changed',
-        properties: { setting: 'model_effort', actor, state: saved.value.effort },
-      });
+    const reportChanges = () => {
+      if (saved.changed.model)
+        capture?.({
+          event: 'setting_changed',
+          properties: { setting: 'model_selection', actor, state: 'configured' },
+        });
+      if (saved.changed.effort)
+        capture?.({
+          event: 'setting_changed',
+          properties: { setting: 'model_effort', actor, state: saved.value.effort },
+        });
+    };
+    if (client) afterCommit(client, reportChanges);
+    else reportChanges();
     await settle(client, () => {
       selection = saved.value;
     });

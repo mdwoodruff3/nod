@@ -32,7 +32,7 @@ export function securityCodeIn(text: string) {
 }
 
 export function labeledVerificationCode(text: string) {
-  return /(?:^\s*(?:(?:my|the)\s+)?(?:code|c[oó]digo)|(?<![\p{L}\p{N}])(?:pin|otp|passcode|(?:security|verification)\s+code|cvv|cvc))(?:\s+is)?(?:\s*[:=]\s*|\s+)(?:\d[\p{Zs}\t]*){2,7}\d(?![\p{L}\p{N}])/iu.test(
+  return /(?:^\s*(?:(?:my|your|the)\s+)?(?:code|c[oó]digo)|(?<![\p{L}\p{N}])(?:pin|otp|passcode|(?:security|verification)\s+code|cvv|cvc))(?:\s+is)?(?:\s*[:=]\s*|\s+)(?:\d[\p{Zs}\t]*){2,7}\d(?![\p{L}\p{N}])/iu.test(
     text,
   );
 }

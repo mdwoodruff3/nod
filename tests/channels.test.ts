@@ -6512,3 +6512,26 @@ test(
     assert.deepEqual(seenSignals, [true, true]);
   },
 );
+
+test('Cedar keeps app handoffs out of questions and their choices at prose boundaries', async () => {
+  const { cedarQuestion } = await import('../src/server/cedar-questions.ts');
+  const safe = 'Which destination should Nod use?';
+  const choices = (label: string, description?: string) => ({
+    multiple: false,
+    options: [{ id: '11111111-1111-4111-8111-111111111111', label, description }],
+  });
+  assert.ok(cedarQuestion(safe, choices('Elsewhere', 'Read the public documentation.')));
+  for (const handoff of [
+    'Open /api/apps/connect to continue.',
+    'Open https://nod.example.test/api/apps/callback\nThen continue.',
+    'Go to (/api/apps/setup), then continue.',
+    'Use /api/apps/setup-return.',
+    'See /api/apps/connect?state=fixture.',
+    'Visit /api/apps/callback#return.',
+  ]) {
+    assert.equal(cedarQuestion(handoff, null), undefined);
+    assert.equal(cedarQuestion(safe, choices(handoff)), undefined);
+    assert.equal(cedarQuestion(safe, choices('Continue', handoff)), undefined);
+  }
+  assert.ok(cedarQuestion('Read the /api/apps/connections documentation first?', null));
+});

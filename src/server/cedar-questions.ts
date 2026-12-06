@@ -6,7 +6,7 @@ import { confirmationText } from './communication.ts';
 export function cedarHandoffLink(text: string) {
   return (
     channelText(text).secureAction ||
-    /\/api\/apps\/(?:callback|connect|setup)(?:[/?#]|$)/iu.test(text) ||
+    /\/api\/apps\/(?:callback|connect|setup)(?![\p{L}\p{M}\p{N}_])/iu.test(text) ||
     /\/payments\/[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}\b/iu.test(text) ||
     /^\[[^\]\r\n]+\]\(<https?:\/\/[^<>\s]+>\)$/iu.test(text.trim())
   );

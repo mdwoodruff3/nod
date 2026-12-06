@@ -3062,6 +3062,7 @@ test(
             (await send({ ...message, text: 'My security code is 7 9 2 6.' })).statusCode,
             422,
           );
+          assert.equal((await send({ ...message, text: 'Your code is 123456' })).statusCode, 422);
           const accepted = await send(message);
           assert.equal(accepted.statusCode, 202, accepted.body);
           const receipt = accepted.json();
@@ -3327,6 +3328,30 @@ test(
              VALUES($1,$2,$3,$4,'https://payment.example.invalid',100,'USD','fixture','{}','fixture','{}')`,
             [paymentId, ownerId, threadId, privateQuestion.turnId],
           );
+          const numericPrompt = 'Use number 4728';
+          const sendNumber = (messageId: string) =>
+            post(cedarChannel.messagesPath, {
+              messageId,
+              threadId,
+              chatClearedAt,
+              text: numericPrompt,
+            });
+          const expectHeld = async () => {
+            const id = randomUUID();
+            const response = await sendNumber(id);
+            assert.equal(response.statusCode, 409, response.body);
+            assert.doesNotMatch(response.body, /4728/u);
+            const inbox = await pool.query(
+              'SELECT text,turn_id FROM channel_inbox WHERE source_id=$1',
+              [`channel:cedar:companion:${id}`],
+            );
+            assert.deepEqual(inbox.rows, [{ text: '', turn_id: null }]);
+            assert.equal(
+              (await pool.query('SELECT 1 FROM messages WHERE id=$1', [id])).rowCount,
+              0,
+            );
+          };
+          await expectHeld();
           const numberAnswer = { ...reply, answer: { text: '2027' } };
           const running = await post(cedarChannel.answersPath, numberAnswer);
           assert.equal(running.statusCode, 422, running.body);
@@ -3335,6 +3360,7 @@ test(
             "UPDATE turns SET status='waiting',waiting_reason='credentials' WHERE id=$1",
             [privateQuestion.turnId],
           );
+          await expectHeld();
           const waiting = await post(cedarChannel.answersPath, numberAnswer);
           assert.equal(waiting.statusCode, 422, waiting.body);
           assert.doesNotMatch(waiting.body, /2027/u);
@@ -3348,6 +3374,13 @@ test(
             0,
           );
           await pool.query("UPDATE vault_payments SET status='cancelled' WHERE id=$1", [paymentId]);
+          const allowed = randomUUID();
+          assert.equal((await sendNumber(allowed)).statusCode, 202);
+          await channels.drain();
+          assert.equal(
+            (await pool.query('SELECT text FROM messages WHERE id=$1', [allowed])).rows[0]?.text,
+            numericPrompt,
+          );
           const written = await post(cedarChannel.answersPath, numberAnswer);
           assert.equal(written.statusCode, 200, written.body);
           const recorded = (

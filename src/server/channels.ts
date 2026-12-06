@@ -1849,7 +1849,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
               securityCodeIn(text) ||
               labeledVerificationCode(text) ||
               ((verification !== 'ordinary' || codeBearingPaymentReply(text)) &&
-                (newMessage.taskReplyId
+                (relayRequest
                   ? ((await options.privateInputPendingInThread?.(current.id, client)) ?? true)
                   : await options.verificationPending?.(channel, client)));
             if (privateInput) {
