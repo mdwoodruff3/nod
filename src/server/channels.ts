@@ -1,4 +1,9 @@
 import {
+  CedarProactiveLinks,
+  currentCedarLinkSql,
+  registerCedarLink,
+} from './cedar-proactive-link.ts';
+import {
   cedarQuestionReactionPrefix,
   chatClearMarkerSql,
   laterSupersedingTurnSql,
@@ -278,6 +283,7 @@ interface InboxRow extends ChannelIdentity {
 }
 interface OutboxRow extends ChannelIdentity {
   message_id: string;
+  source_id: string;
   owner_id: string;
   message_thread_id: string | null;
   thread_id: string;
@@ -526,6 +532,7 @@ export async function readCedarProactiveResults(
   threadId: string,
   clearMarker: string | null,
   messageIds: string[],
+  links: string[] = [],
 ): Promise<CedarProactiveResult[]> {
   if (!messageIds.length) return [];
   const { rows } = await pool.query<
@@ -546,7 +553,7 @@ export async function readCedarProactiveResults(
          SELECT 1 FROM approvals a WHERE a.owner_id=m.owner_id AND a.confirmation_message_id=m.id)
        AND u.background AND u.status='succeeded' AND u.channel=$5 AND u.handoff_browser_id IS NULL
        AND (u.source='schedule' OR (u.source='event' AND u.proactive AND u.source_id LIKE 'proactivity:%'))
-       AND i.state='submitted' AND i.channel=$5 AND i.provider=$6 AND i.account_id=$7 AND i.sender_id=$8
+       AND (i.state='submitted' OR (u.channel_source_id=i.source_id AND ${currentCedarLinkSql('$9')})) AND i.channel=$5 AND i.provider=$6 AND i.account_id=$7 AND i.sender_id=$8
      ORDER BY m.created_at DESC,m.id DESC LIMIT 50`,
     [
       ownerId,
@@ -557,6 +564,7 @@ export async function readCedarProactiveResults(
       cedarChannel.id,
       cedarChannel.accountId,
       cedarChannel.senderId,
+      links,
     ],
   );
   return rows.flatMap(({ messageId, kind, text, streamId }) => {
@@ -635,6 +643,7 @@ export async function channelReply(
 export async function createChannels(pool: Pool, options: ChannelOptions) {
   const cedarProactiveEnabled = options.cedarRelay === true && options.cedarProactive === true;
   const { ownerId } = options;
+  const proactiveLinks = new CedarProactiveLinks();
   let sendFencePool: Pool | undefined;
   const fencePool = () => {
     if (!sendFencePool) {
@@ -902,7 +911,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
   async function recentOwners(client: Pool | PoolClient, handled: boolean) {
     const rows = await client.query<ChannelIdentity & { channel: string; at: Date }>(
       `SELECT i.provider,i.account_id,i.sender_id,i.channel,max(i.created_at) AS at FROM channel_inbox i
-       WHERE i.owner_id=$1 AND i.channel IS NOT NULL ${handled ? "AND (i.state='submitted' OR (i.provider IN ('telegram','whatsapp') AND i.state<>'pending'))" : ''}
+       WHERE i.owner_id=$1 AND i.channel IS NOT NULL AND i.state<>'proactive_link' ${handled ? "AND (i.state='submitted' OR (i.provider IN ('telegram','whatsapp') AND i.state<>'pending'))" : ''}
          AND (NOT $2::boolean OR i.channel<>$3
            ${cedarProactiveEnabled ? `OR ${cedarRoutingAnchor('$3')}` : ''})
        GROUP BY i.provider,i.account_id,i.sender_id,i.channel ORDER BY max(i.created_at) DESC LIMIT 20`,
@@ -925,6 +934,25 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
 
   async function ownerChannel(client: Pool | PoolClient = pool) {
     return (await recentOwners(client, true))[0]?.channel ?? 'web';
+  }
+
+  async function proactiveDestination(client: PoolClient) {
+    const channel = await ownerChannel(client);
+    if (
+      channel !== 'web' ||
+      !cedarProactiveEnabled ||
+      closed ||
+      replacing ||
+      options.admission?.paused ||
+      options.admission?.closed ||
+      !permitsMessage(cedarRelayIdentity, true)
+    )
+      return { channel };
+    if (!proactiveLinks.ids().length || !options.activeThread) return { channel };
+    await options.activeThread(client);
+    return (
+      (await proactiveLinks.destination(client, ownerId, cedarRelayConversation)) ?? { channel }
+    );
   }
 
   async function accept(message: InboundMessage, channelId: string) {
@@ -2397,18 +2425,24 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       JOIN channel_inbox i ON i.channel=u.channel AND i.owner_id=m.owner_id AND i.created_at<=m.created_at
         AND (u.channel_source_id IS NULL OR i.source_id=u.channel_source_id)
       WHERE m.role='assistant' AND m.owner_id=$1 AND m.hidden_at IS NULL AND u.channel<>'web'
-        AND (i.state='submitted' OR (i.provider IN ('telegram','whatsapp') AND i.state<>'pending'))
+        AND (i.state='submitted' OR (i.provider IN ('telegram','whatsapp') AND i.state<>'pending')
+           ${
+             cedarProactiveEnabled
+               ? `OR (u.channel=$2 AND u.channel_source_id=i.source_id AND u.background AND u.source IN ('schedule','event')
+             AND ${currentCedarLinkSql('$3')})`
+               : ''
+           })
         AND (u.channel<>$2 OR u.source NOT IN ('schedule','event')
           ${
             cedarProactiveEnabled
               ? `OR (i.conversation_thread_id=m.thread_id
-            AND i.created_at<=u.created_at AND ${cedarRoutingAnchor('$2')})`
+            AND i.created_at<=u.created_at AND (${cedarRoutingAnchor('$2')} OR (u.channel_source_id=i.source_id AND ${currentCedarLinkSql('$3')})))`
               : ''
           })
         AND NOT EXISTS (SELECT 1 FROM channel_outbox q WHERE q.message_id=m.id)
       ORDER BY m.id,(i.turn_id IS NOT DISTINCT FROM m.turn_id) DESC,i.received_at DESC,i.source_id
       ON CONFLICT(message_id) DO NOTHING`,
-      [ownerId, cedarRelayConversation],
+      [ownerId, cedarRelayConversation, ...(cedarProactiveEnabled ? [proactiveLinks.ids()] : [])],
     );
     const approvals = Boolean(
       (await pool.query("SELECT to_regclass('approvals') AS name")).rows[0]?.name,
@@ -2457,7 +2491,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
        WHERE m.id=$1 AND m.owner_id=$2 AND m.hidden_at IS NULL AND o.claim_id=$4 AND o.state=$5
        AND m.thread_id IS NOT DISTINCT FROM $3::uuid
        AND (m.answer_choices IS NULL OR ${pendingAnswerChoicesSql})
-       ${row.cedar_background ? `AND i.conversation_thread_id=m.thread_id AND ${cedarRoutingAnchor('$6')}` : ''}
+       ${row.cedar_background ? `AND i.conversation_thread_id=m.thread_id AND (${cedarRoutingAnchor('$6')} OR ${currentCedarLinkSql('$7')})` : ''}
        AND (m.thread_id IS NULL OR EXISTS (
          SELECT 1 FROM threads th WHERE th.id=m.thread_id AND th.owner_id=$2 AND th.archived_at IS NULL FOR SHARE))`,
       [
@@ -2466,7 +2500,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
         row.message_thread_id,
         claimId,
         state,
-        ...(row.cedar_background ? [cedarRelayConversation] : []),
+        ...(row.cedar_background ? [cedarRelayConversation, proactiveLinks.ids()] : []),
       ],
     );
     return Boolean(result.rowCount);
@@ -2482,15 +2516,16 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
     const result = await pool.query<OutboxRow>(
       `WITH claimed AS (
       UPDATE channel_outbox SET state='preparing',claim_id=$2,updated_at=now() WHERE message_id=(
-        SELECT o.message_id FROM channel_outbox o JOIN channel_inbox i ON i.source_id=o.source_id JOIN messages m ON m.id=o.message_id WHERE o.state='pending' AND i.owner_id=$1 AND m.owner_id=$1 AND NOT(i.provider=ANY($3::text[])) ORDER BY m.created_at,m.id FOR UPDATE OF o SKIP LOCKED LIMIT 1
+        SELECT o.message_id FROM channel_outbox o JOIN channel_inbox i ON i.source_id=o.source_id JOIN messages m ON m.id=o.message_id WHERE o.state='pending' AND i.owner_id=$1 AND m.owner_id=$1 AND NOT(i.provider=ANY($3::text[]))
+          AND (i.state<>'proactive_link' OR i.source_id=ANY($5::text[])) ORDER BY m.created_at,m.id FOR UPDATE OF o SKIP LOCKED LIMIT 1
       ) RETURNING message_id,source_id,presentation
-    ) SELECT c.message_id,m.owner_id,m.thread_id AS message_thread_id,i.provider,i.account_id,i.sender_id,i.thread_id,m.text,m.stream_id,m.attachments,m.reply_to_message_id,c.presentation,m.presentation AS message_presentation,m.answer_choices,(${pendingAnswerChoicesSql}) AS answer_choices_pending,
+    ) SELECT c.message_id,c.source_id,m.owner_id,m.thread_id AS message_thread_id,i.provider,i.account_id,i.sender_id,i.thread_id,m.text,m.stream_id,m.attachments,m.reply_to_message_id,c.presentation,m.presentation AS message_presentation,m.answer_choices,(${pendingAnswerChoicesSql}) AS answer_choices_pending,
       EXISTS (SELECT 1 FROM turns u WHERE u.id=m.turn_id AND u.owner_id=m.owner_id AND u.handoff_browser_id IS NOT NULL
         AND m.id=(SELECT id FROM messages WHERE turn_id=u.id AND owner_id=u.owner_id AND role='assistant' ORDER BY created_at DESC,id DESC LIMIT 1)) AS browser_handoff,
       EXISTS (SELECT 1 FROM turns u WHERE u.id=m.turn_id AND u.owner_id=m.owner_id AND u.thread_id=m.thread_id
         AND u.channel=$4 AND u.source IN ('schedule','event')) AS cedar_background
       FROM claimed c JOIN channel_inbox i ON i.source_id=c.source_id JOIN messages m ON m.id=c.message_id`,
-      [ownerId, claimId, unavailable, cedarRelayConversation],
+      [ownerId, claimId, unavailable, cedarRelayConversation, proactiveLinks.ids()],
     );
     const row = result.rows[0];
     if (!row) return false;
@@ -2499,11 +2534,17 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       state: 'preparing' | 'sending' = 'preparing',
       database: Pool | PoolClient = pool,
     ) =>
-      database.query(
-        `UPDATE channel_outbox SET state='blocked',reason=$2,claim_id=NULL,updated_at=now()
+      !proactiveLinks.has(row.source_id) && row.source_id.startsWith('cedar-link:')
+        ? database.query(
+            `UPDATE channel_outbox SET state='pending',reason=NULL,claim_id=NULL,updated_at=now()
+          WHERE message_id=$1 AND claim_id=$2 AND state=$3`,
+            [row.message_id, claimId, state],
+          )
+        : database.query(
+            `UPDATE channel_outbox SET state='blocked',reason=$2,claim_id=NULL,updated_at=now()
          WHERE message_id=$1 AND claim_id=$3 AND state=$4`,
-        [row.message_id, reason, claimId, state],
-      );
+            [row.message_id, reason, claimId, state],
+          );
     let reason: string | null =
       row.owner_id !== ownerId
         ? 'message_owner_changed'
@@ -2747,6 +2788,8 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
           ? await pendingChannelInteraction(pool, row.message_id)
           : undefined;
       const post = (database: Pool | PoolClient) => {
+        if (row.source_id.startsWith('cedar-link:') && !proactiveLinks.has(row.source_id))
+          return undefined;
         const input = {
           ...(target
             ? {
@@ -3281,6 +3324,8 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
         !options.admission?.paused &&
         !options.admission?.closed &&
         permitsMessage(cedarRelayIdentity, true);
+      if (cedarProactiveEnabled)
+        registerCedarLink(app, pool, ownerId, proactiveLinks, ready, () => receiving.signal);
       const uploadsReady = () =>
         Boolean(
           ready() &&
@@ -3844,6 +3889,80 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
         return { cards };
       });
       app.post(
+        cedarChannel.settlementPath,
+        { bodyLimit: 4096, config: { rateLimit: { max: 120, timeWindow: '1 minute' } } },
+        async (request, reply) => {
+          if (!request.headers.authorization)
+            return reply.code(401).send({ error: 'Cedar requires the Nod server bearer.' });
+          const activeThread = options.activeThread;
+          const binding = options.cedarApprovalBinding;
+          if (!ready() || !activeThread || !binding) return reply.code(503).send();
+          const parsed = cedarDecisionBody
+            .omit({ approved: true })
+            .strict()
+            .safeParse(request.body);
+          if (!parsed.success) return reply.code(400).send();
+          const { threadId, chatClearedAt, messageId, approvalId, digest } = parsed.data;
+          const status = await transaction(
+            async (client) => {
+              if ((await activeThread(client)).id !== threadId) return;
+              const {
+                rows: [row],
+              } = await client.query<CedarApprovalRow & { settlement: string | null }>(
+                `SELECT m.id AS message_id,a.id AS approval_id,m.thread_id,${chatClearMarkerSql} AS chat_cleared_at,
+                 a.action,a.args,a.details,
+                 CASE WHEN e.id IS NOT NULL AND e.source='resume' AND e.parent_turn_id=a.turn_id
+                   AND (answer.reply_to_message_id=m.id OR e.source_id IN
+                     ('confirmation:'||a.id::text||':accepted','confirmation:'||a.id::text||':declined'))
+                   THEN 'answered'
+                   WHEN a.execution_turn_id IS NULL AND (a.status='expired' OR
+                     (a.status='pending' AND u.status NOT IN ('running','waiting'))) THEN 'expired' END AS settlement
+               FROM approvals a JOIN messages m ON m.id=a.confirmation_message_id AND m.owner_id=a.owner_id
+                 AND m.thread_id=a.thread_id AND m.turn_id=a.turn_id
+               JOIN threads th ON th.id=m.thread_id AND th.owner_id=m.owner_id
+               JOIN turns u ON u.id=m.turn_id AND u.owner_id=m.owner_id AND u.thread_id=m.thread_id
+               LEFT JOIN turns e ON e.id=a.execution_turn_id AND e.thread_id=a.thread_id AND e.owner_id=a.owner_id
+               LEFT JOIN messages answer ON answer.id=e.message_id AND answer.turn_id=e.id AND answer.role='user'
+                 AND answer.thread_id=a.thread_id AND answer.owner_id=a.owner_id
+               JOIN channel_outbox o ON o.message_id=m.id AND o.state='sent' AND o.approval_delivery='buttons'
+                 AND o.provider_message_ids=ARRAY[m.id::text]
+               JOIN channel_inbox i ON i.source_id=o.source_id AND i.owner_id=m.owner_id
+                 AND i.conversation_thread_id=m.thread_id AND i.state='submitted'
+               WHERE a.owner_id=$1 AND a.id=$2 AND m.id=$3 AND th.id=$4::uuid AND th.archived_at IS NULL
+                 AND i.provider=$5 AND i.account_id=$6 AND i.sender_id=$7 AND i.thread_id=$4::text
+                 AND u.channel=$8 AND m.hidden_at IS NULL AND m.role='assistant' AND m.attachments='[]'::jsonb
+                 AND m.created_at>=COALESCE(th.chat_cleared_at,'-infinity') AND u.handoff_browser_id IS NULL
+                 AND ${chatClearMarkerSql} IS NOT DISTINCT FROM $9::text`,
+                [
+                  ownerId,
+                  approvalId,
+                  messageId,
+                  threadId,
+                  cedarChannel.id,
+                  cedarChannel.accountId,
+                  cedarChannel.senderId,
+                  cedarRelayConversation,
+                  chatClearedAt,
+                ],
+              );
+              if (!row?.settlement) return;
+              const review = cedarApprovalReview(row);
+              if (
+                !review ||
+                review.card.digest !== digest ||
+                (await binding(review.connectionId, client)) !== review.verifiedBinding
+              )
+                return;
+              return row.settlement;
+            },
+            pool,
+            receiving.signal,
+          );
+          if (!ready()) return reply.code(503).send();
+          return status ? { status } : reply.code(409).send();
+        },
+      );
+      app.post(
         cedarChannel.decisionsPath,
         {
           bodyLimit: 4096,
@@ -4082,6 +4201,8 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       );
     },
     ownerChannel,
+    proactiveDestination,
+    activeProactiveLinks: () => proactiveLinks.ids(),
     status,
     react,
     async pairing() {

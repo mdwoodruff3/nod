@@ -1129,7 +1129,8 @@ async function initializeApplication(
     scheduler: boss,
     enqueueTurn,
     refresh,
-    ownerChannel: (client) => channels?.ownerChannel(client) ?? Promise.resolve('web'),
+    proactiveDestination: (client) =>
+      channels?.proactiveDestination(client) ?? Promise.resolve({ channel: 'web' }),
     firstBrief: {
       connected: async () =>
         (await integrations.connectedApps()).some(({ connectionId }) => Boolean(connectionId)),
@@ -2098,7 +2099,8 @@ async function initializeApplication(
         ? await adapters.models.automaticRequestsAllowed({ kind: 'background' }, true)
         : adapters.model.configured),
     redact: createTextRedactor(secrets),
-    ownerChannel: (client) => channels?.ownerChannel(client) ?? Promise.resolve('web'),
+    proactiveDestination: (client) =>
+      channels?.proactiveDestination(client) ?? Promise.resolve({ channel: 'web' }),
     sources: (client) => observations.sources(client),
     read: async (turn, input, signal) => {
       const source = (await observations.sources()).find(
@@ -2822,7 +2824,14 @@ async function initializeApplication(
       : undefined,
     cedarProactiveResults: cedarProactiveEnabled
       ? (threadId, clearMarker, messageIds) =>
-          readCedarProactiveResults(pool, ownerId, threadId, clearMarker, messageIds)
+          readCedarProactiveResults(
+            pool,
+            ownerId,
+            threadId,
+            clearMarker,
+            messageIds,
+            channels?.activeProactiveLinks(),
+          )
       : undefined,
     cedarApprovalDecisions: cedarRelayEnabled
       ? (threadId, clearMarker, messageIds) =>

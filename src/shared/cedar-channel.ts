@@ -13,6 +13,7 @@ export const cedarChannel = {
   filesPath: '/api/channels/cedar/v1/files',
   commandsPath: '/api/channels/cedar/v1/commands',
   answersPath: '/api/channels/cedar/v1/answers',
+  settlementPath: '/api/channels/cedar/v1/approval-settlement',
   decisionsPath: '/api/channels/cedar/v1/decisions',
   bugReportsPath: '/api/channels/cedar/v1/bug-reports',
   modelsPath: '/api/channels/cedar/v1/models',

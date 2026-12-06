@@ -25,7 +25,11 @@ https://:4443 {
 	}
 	@write {
 		method POST
-		path /api/channels/cedar/v1/messages /api/channels/cedar/v1/attachments /api/channels/cedar/v1/commands /api/channels/cedar/v1/answers /api/channels/cedar/v1/decisions /api/channels/cedar/v1/bug-reports
+		path /api/channels/cedar/v1/messages /api/channels/cedar/v1/attachments /api/channels/cedar/v1/commands /api/channels/cedar/v1/answers /api/channels/cedar/v1/decisions /api/channels/cedar/v1/approval-settlement /api/channels/cedar/v1/bug-reports
+	}
+	@proactive_link {
+		method GET POST
+		path /api/channels/cedar/v1/proactive-link
 	}
 	@model {
 		method PUT
@@ -42,6 +46,9 @@ https://:4443 {
 			import nod_companion
 		}
 		handle @write {
+			import nod_companion
+		}
+		handle @proactive_link {
 			import nod_companion
 		}
 		handle @model {

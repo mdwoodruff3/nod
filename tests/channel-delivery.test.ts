@@ -5602,3 +5602,144 @@ test(
     assert.equal(await state('legacy-active'), 'pending');
   },
 );
+
+test(
+  'a live paired Cedar link receives a schedule before the first chat and preserves routing across reconnect',
+  { skip: !process.env.TEST_DATABASE_URL, timeout: 20000 },
+  async (t) => {
+    const { pool, threadId, receive, turnOf, reply, create, transport } = await outboxFixture(t);
+    const owner = 'local-development';
+    await pool.query(`ALTER TABLE threads ADD COLUMN chat_cleared_at timestamptz;
+    ALTER TABLE turns ADD COLUMN background boolean NOT NULL DEFAULT false, ADD COLUMN proactive boolean NOT NULL DEFAULT false,
+      ADD COLUMN explicit_new boolean NOT NULL DEFAULT false;
+    CREATE TABLE approvals(owner_id text,confirmation_message_id uuid,status text);`);
+    const channels = await create({
+      cedarRelay: true,
+      cedarProactive: true,
+      activeThread: async () => ({ id: threadId }),
+      transport: combineMessagingTransports(
+        transport,
+        createRegisteredMessagingTransport('cedar', createCedarTransport()),
+      ),
+    });
+    const app = Fastify();
+    channels.registerRoutes(app);
+    const path =
+      (await app.listen({ port: 0, host: '127.0.0.1' })) + '/api/channels/cedar/v1/proactive-link';
+    const headers = { authorization: 'Bearer synthetic', 'content-type': 'application/json' };
+    const controllers: AbortController[] = [];
+    const grant = randomUUID();
+    const link = async (grantId: string, instance: string | null) => {
+      const controller = new AbortController();
+      controllers.push(controller);
+      const response = await fetch(path, {
+        method: 'POST',
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify({ threadId, chatClearedAt: null, grant: grantId, instance }),
+      });
+      return { response, controller };
+    };
+    const route = () => transaction((client) => channels.proactiveDestination(client), pool);
+    try {
+      assert.equal((await fetch(path)).status, 401);
+      assert.deepEqual(await (await fetch(path, { headers })).json(), { available: true });
+      assert.deepEqual(await route(), { channel: 'web' });
+      const first = await link(grant, null);
+      assert.equal(first.response.status, 200);
+      const instance = first.response.headers.get('x-cedar-link-instance')!;
+      const pulse = (heartbeat: string) =>
+        fetch(path, { method: 'POST', headers, body: JSON.stringify({ heartbeat }) });
+      const firstPulse = first.response.headers.get('x-cedar-link-heartbeat')!;
+      assert.equal((await pulse(firstPulse)).status, 204);
+      assert.equal((await pulse(randomUUID())).status, 409);
+      const destination = await route();
+      assert.equal(destination.channel, cedarRelayConversation);
+      assert.ok('channelSourceId' in destination);
+      assert.equal((await pool.query("SELECT 1 FROM messages WHERE role='user'")).rowCount, 0);
+      const turnId = randomUUID(),
+        report = randomUUID();
+      await pool.query(
+        `INSERT INTO turns(id,owner_id,thread_id,channel,channel_source_id,source,source_id,background,status)
+        VALUES($1,$2,$3,$4,$5,'schedule',$6,true,'succeeded')`,
+        [
+          turnId,
+          owner,
+          threadId,
+          destination.channel,
+          destination.channelSourceId,
+          'schedule:' + randomUUID(),
+        ],
+      );
+      first.controller.abort();
+      for (let i = 0; i < 50 && channels.activeProactiveLinks().length; i++) await sleep(10);
+      assert.deepEqual(await route(), { channel: 'web' });
+      await reply(turnId, 'A scheduled result', report, 0);
+      await channels.drain();
+      assert.equal(
+        (await pool.query('SELECT 1 FROM channel_outbox WHERE message_id=$1', [report])).rowCount,
+        0,
+      );
+      assert.equal((await link(grant, randomUUID())).response.status, 409);
+      const other = await link(randomUUID(), instance);
+      await channels.drain();
+      assert.equal(
+        (await pool.query('SELECT 1 FROM channel_outbox WHERE message_id=$1', [report])).rowCount,
+        0,
+      );
+      const resumed = await link(grant, instance);
+      assert.equal((await pulse(firstPulse)).status, 409);
+      assert.equal(
+        (await pulse(resumed.response.headers.get('x-cedar-link-heartbeat')!)).status,
+        204,
+      );
+      await channels.drain();
+      assert.deepEqual(
+        await readCedarProactiveResults(
+          pool,
+          owner,
+          threadId,
+          null,
+          [report],
+          channels.activeProactiveLinks(),
+        ),
+        [{ messageId: report, kind: 'schedule' }],
+      );
+      receive('111', 'owner-telegram', 'owner-telegram');
+      await channels.drain();
+      assert.deepEqual(await route(), { channel: (await turnOf('owner-telegram')).channel });
+      resumed.controller.abort();
+      other.controller.abort();
+      await pool.query('UPDATE threads SET chat_cleared_at=clock_timestamp() WHERE id=$1', [
+        threadId,
+      ]);
+      assert.equal((await link(grant, instance)).response.status, 409);
+    } finally {
+      controllers.forEach((controller) => controller.abort());
+      await app.close();
+    }
+  },
+);
+
+test('a healthy proactive lease crosses hourly boundaries and stale streams cannot keep a replacement alive', async () => {
+  const { CedarProactiveLinks } = await import('../src/server/cedar-proactive-link.ts');
+  let now = 0;
+  const links = new CedarProactiveLinks(() => now);
+  const scope = { threadId: randomUUID(), chatClearedAt: null };
+  const grant = randomUUID();
+  const first = new AbortController();
+  const connection = links.open(scope, grant, first.signal)!;
+  for (now = 15000; now <= 4 * 3600000; now += 15000) {
+    assert.ok(links.renew(connection.heartbeat));
+    assert.ok(links.has(connection.id));
+  }
+  const replacement = links.open(scope, grant, new AbortController().signal)!;
+  assert.equal(replacement.id, connection.id);
+  assert.notEqual(replacement.heartbeat, connection.heartbeat);
+  first.abort();
+  assert.ok(links.has(replacement.id));
+  assert.equal(links.renew(connection.heartbeat), false);
+  now += 60001;
+  assert.equal(links.renew(replacement.heartbeat), false);
+  assert.equal(links.has(replacement.id), false);
+});

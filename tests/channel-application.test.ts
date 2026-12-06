@@ -3588,6 +3588,27 @@ test(
               digest,
               approved: true,
             };
+            const settlementKey = { messageId, approvalId, threadId, chatClearedAt, digest };
+            const settle = (payload: Record<string, unknown>, auth = bearer) =>
+              application.app.inject({
+                method: 'POST',
+                url: cedarChannel.settlementPath,
+                headers: auth,
+                payload,
+              });
+            assert.equal((await settle(settlementKey)).statusCode, 409);
+            await pool.query("UPDATE approvals SET status='expired' WHERE id=$1", [approvalId]);
+            assert.deepEqual((await settle(settlementKey)).json(), { status: 'expired' });
+            for (const mismatched of [
+              { digest: '0'.repeat(64) },
+              { messageId: sendCard.messageId },
+              { approvalId: sendCard.approvalId },
+              { chatClearedAt: 'old' },
+              { threadId: randomUUID() },
+            ])
+              assert.equal((await settle({ ...settlementKey, ...mismatched })).statusCode, 409);
+            assert.equal((await settle({ ...settlementKey, approved: true })).statusCode, 400);
+            await pool.query("UPDATE approvals SET status='pending' WHERE id=$1", [approvalId]);
             const receiptHistory = async (wire: Record<string, string> = bearer) => {
               const response = await application.app.inject({ url: '/api/state', headers: wire });
               assert.equal(response.statusCode, 200, response.body);
@@ -3649,6 +3670,7 @@ test(
             assert.equal(await reaction(sendCard.messageId), null);
             assert.deepEqual(await receiptHistory(), [{ messageId, decision: 'approved' }]);
             assert.deepEqual(await receiptHistory(headers), []);
+            assert.deepEqual((await settle(settlementKey)).json(), { status: 'answered' });
             const recorded = (
               await pool.query(
                 `SELECT a.status,u.parent_turn_id,u.source,m.approval_answer
@@ -3716,6 +3738,13 @@ test(
               "UPDATE turns SET channel='web' FROM approvals a WHERE turns.id=a.execution_turn_id AND a.id=$1",
               [sendCard.approvalId],
             );
+            const foreignStatus = await settle({
+              ...settlementKey,
+              messageId: sendCard.messageId,
+              approvalId: sendCard.approvalId,
+              digest: sendApproval.digest,
+            });
+            assert.deepEqual(foreignStatus.json(), { status: 'answered' });
             const foreign = await receiptHistory();
             assert.ok(!foreign.some((receipt) => receipt.messageId === sendCard.messageId));
             assert.equal(

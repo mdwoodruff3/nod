@@ -103,8 +103,7 @@ A spoken question keeps its answer controls after the channel receives both
 the question and its generated audio.
 Self-hosted owners can set `NOD_CEDAR_PROACTIVE_ENABLED=true` to include Cedar
 when Nod chooses the last-used messaging channel for a schedule or nudge.
-Cedar needs a message in the current conversation after its last clear to be
-eligible. Only delivered results gain a channel label. New arrivals are
+A paired phone can explicitly link the current conversation through Companion before its first message. When no existing messaging channel is eligible, a schedule or nudge can use this link. Companion holds it while the phone is offline. Revoking the phone, disabling sharing, clearing the conversation, or restarting either service retires the link. Only delivered results gain a channel label. New arrivals are
 announced inside Cedar's open conversation. Existing Telegram and WhatsApp
 routing applies unless Cedar is explicitly enabled and is the latest eligible
 channel.
@@ -134,7 +133,7 @@ checks as the Nod app. A Cedar approval
 or decline marks the original message with a thumb reaction. Later conversation
 reads can identify a recorded Cedar decision from its bound answer and delivery.
 The marker carries the message ID and approval or decline, so the paired client
-can show a fixed receipt without revealing the action's details. An emoji submitted
+can show a fixed receipt without revealing the action's details. A paired client with the read-only receipt for a reviewed card can also check whether it expired or was already answered. An emoji submitted
 as a reviewed answer is tied to that question and appears on its message. It
 adds no visible reply bubble and cannot authorize another action. Reply, answer,
 decision and reaction feedback have separate submission paths.
