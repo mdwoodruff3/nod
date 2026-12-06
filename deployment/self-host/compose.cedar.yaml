@@ -6,7 +6,7 @@ services:
       NOD_CEDAR_PROACTIVE_ENABLED: ${NOD_CEDAR_PROACTIVE_ENABLED:-false}
 
   cedar-proxy:
-    image: caddy:2.11.7-alpine@sha256:eb4d35b7452d1ab6171fbdbe8d9275b2301dad6dad92115d91e19fb9b24d510f
+    build: ./cedar-proxy
     restart: unless-stopped
     profiles: [cedar]
     user: '${NOD_COMPANION_UID:?Set the certificate owner UID}:${NOD_COMPANION_GID:?Set the certificate owner GID}'
@@ -19,7 +19,7 @@ services:
     volumes:
       - ./Caddyfile.cedar:/etc/caddy/Caddyfile:ro
       - ${NOD_COMPANION_TLS_DIR:?Set the path to the local Companion proxy certificate directory}:/tls:ro
-    networks: [cedar_private]
+    networks: [cedar_ingress, cedar_private]
     tmpfs:
       - /config:uid=${NOD_COMPANION_UID},gid=${NOD_COMPANION_GID},mode=0700
       - /data:uid=${NOD_COMPANION_UID},gid=${NOD_COMPANION_GID},mode=0700
@@ -31,5 +31,6 @@ services:
         condition: service_healthy
 
 networks:
+  cedar_ingress: {}
   cedar_private:
     internal: true
