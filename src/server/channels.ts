@@ -1,3 +1,4 @@
+import { validateInstructionChange } from './owner-instructions.ts';
 import {
   CedarProactiveLinks,
   currentCedarLinkSql,
@@ -72,6 +73,8 @@ import type { registerFeedback } from './feedback.ts';
 import type { createModelService } from './models.ts';
 import {
   cedarApprovalReview,
+  cedarSchedulePauseReview,
+  cedarSchedulePauseActions,
   cedarCalendarCreateAction,
   cedarCalendarDeleteAction,
   cedarCalendarPatchAction,
@@ -1527,6 +1530,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       calendarReschedule,
       calendarCreate,
       calendarDetails,
+      schedulePause,
     }: {
       send: boolean;
       deletes: boolean;
@@ -1538,12 +1542,12 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       calendarReschedule: boolean;
       calendarCreate: boolean;
       calendarDetails: boolean;
+      schedulePause: boolean;
     },
   ) {
-    if (!options.cedarApprovalBinding) return [];
     const { rows } = await client.query<CedarApprovalRow>(
       `SELECT a.id AS approval_id,m.id AS message_id,m.thread_id,${chatClearMarkerSql} AS chat_cleared_at,
-         a.action,a.args,a.details FROM channel_outbox o
+         a.action,a.args,a.details,a.expected_revision,a.instruction_change FROM channel_outbox o
        JOIN channel_inbox i ON i.source_id=o.source_id AND i.owner_id=$1
        JOIN messages m ON m.id=o.message_id AND m.owner_id=i.owner_id AND m.thread_id=i.conversation_thread_id
        JOIN threads th ON th.id=m.thread_id AND th.owner_id=m.owner_id
@@ -1580,6 +1584,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
         messageId,
         [
           cedarDraftAction,
+          ...(schedulePause ? cedarSchedulePauseActions : []),
           ...(send ? [cedarSendAction] : []),
           ...(deletes ? [cedarDeleteMessageAction, cedarDeleteDraftAction] : []),
           ...(calendar ? [cedarCalendarDeleteAction, cedarCalendarPatchAction] : []),
@@ -1599,9 +1604,29 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
     );
     const cards = [];
     for (const row of rows) {
+      const schedule = cedarSchedulePauseReview(row);
+      if (schedule) {
+        const target = schedule.scheduleTarget;
+        const current = await client.query(
+          'SELECT 1 FROM schedules WHERE id=$1 AND owner_id=$2 AND enabled AND revision=$3 AND title=$4 FOR SHARE SKIP LOCKED',
+          [target.id, ownerId, target.revision, schedule.subject],
+        );
+        if (current.rowCount && row.instruction_change) {
+          try {
+            await validateInstructionChange(client, ownerId, row.instruction_change);
+            cards.push(schedule);
+          } catch (error) {
+            if (!(error instanceof Error && 'notRun' in error && error.notRun === true))
+              throw error;
+          }
+        }
+        if (cards.length === 4) break;
+        continue;
+      }
       const review = cedarApprovalReview(row);
       if (
         !review ||
+        !options.cedarApprovalBinding ||
         (await options.cedarApprovalBinding(review.connectionId, client)) !== review.verifiedBinding
       )
         continue;
@@ -1676,6 +1701,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
               calendarReschedule: true,
               calendarCreate: true,
               calendarDetails: true,
+              schedulePause: true,
             });
             if (
               !card ||
@@ -3850,6 +3876,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
           calendarReschedule?: string;
           calendarCreate?: string;
           calendarDetails?: string;
+          schedulePause?: string;
         };
       }>(cedarChannel.approvalsPath, async (request, reply) => {
         if (!request.headers.authorization)
@@ -3880,6 +3907,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
               calendarReschedule,
               calendarCreate,
               calendarDetails: calendarCreate && request.query.calendarDetails === '1',
+              schedulePause: request.query.schedulePause === '1',
             });
           },
           pool,
@@ -3910,7 +3938,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
                 rows: [row],
               } = await client.query<CedarApprovalRow & { settlement: string | null }>(
                 `SELECT m.id AS message_id,a.id AS approval_id,m.thread_id,${chatClearMarkerSql} AS chat_cleared_at,
-                 a.action,a.args,a.details,
+                 a.action,a.args,a.details,a.expected_revision,a.instruction_change,
                  CASE WHEN e.id IS NOT NULL AND e.source='resume' AND e.parent_turn_id=a.turn_id
                    AND (answer.reply_to_message_id=m.id OR e.source_id IN
                      ('confirmation:'||a.id::text||':accepted','confirmation:'||a.id::text||':declined'))
@@ -3946,6 +3974,8 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
                 ],
               );
               if (!row?.settlement) return;
+              const schedule = cedarSchedulePauseReview(row);
+              if (schedule) return schedule.digest === digest ? row.settlement : undefined;
               const review = cedarApprovalReview(row);
               if (
                 !review ||

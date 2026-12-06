@@ -5,6 +5,7 @@ import { z } from 'zod';
 import type { Pool } from 'pg';
 import { channelText } from './channel-text.ts';
 import { confirmationText, safePlainApprovalField } from './communication.ts';
+import type { InstructionChange } from './owner-instructions.ts';
 import { chatClearMarkerSql } from './turn-chain.ts';
 import { gmailItemId, gmailLabelChange, gmailMessageArgs } from './action-presentation.ts';
 
@@ -71,6 +72,7 @@ export async function readCedarApprovalDecisions(
         cedarCalendarDeleteAction,
         cedarCalendarPatchAction,
         cedarCalendarCreateAction,
+        ...cedarSchedulePauseActions,
       ],
       cedarGmailLabelAction,
     ],
@@ -132,9 +134,72 @@ export type CedarApprovalRow = {
   thread_id: string;
   chat_cleared_at: string | null;
   action: string;
+  expected_revision?: number | null;
+  instruction_change?: InstructionChange | null;
   args: unknown;
   details: unknown;
 };
+
+export const cedarSchedulePauseActions = ['NOD_schedule_pause', 'NOD_schedule_cancel'] as const;
+
+export function cedarSchedulePauseReview(row: CedarApprovalRow) {
+  if (!cedarSchedulePauseActions.some((action) => row.action === action)) return;
+  const args = z.object({ id: z.uuid() }).strict().safeParse(row.args);
+  const snapshot = z
+    .object({ title: z.string().min(1).max(300), enabled: z.literal(true) })
+    .passthrough();
+  const details = z.object({ schedule: snapshot }).safeParse(row.details);
+  const change = z
+    .object({
+      before: snapshot,
+      changes: z.object({ enabled: z.literal(false) }).strict(),
+      after: z.record(z.string(), z.unknown()),
+      rules: z.string(),
+    })
+    .passthrough()
+    .safeParse(row.instruction_change);
+  if (
+    !args.success ||
+    !details.success ||
+    !change.success ||
+    !Number.isSafeInteger(row.expected_revision) ||
+    row.expected_revision! < 0
+  )
+    return;
+  const before = details.data.schedule;
+  if (
+    !isDeepStrictEqual(before, change.data.before) ||
+    !isDeepStrictEqual({ ...before, enabled: false }, change.data.after) ||
+    !safePlainApprovalField(before.title) ||
+    !safeReviewField(before.title) ||
+    before.title !== before.title.trim() ||
+    /[\\/%]/u.test(before.title) ||
+    before.title.includes('[truncated]') ||
+    /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(before.title)
+  )
+    return;
+  const target = {
+    id: args.data.id.toLowerCase(),
+    revision: row.expected_revision!,
+    enabled: true,
+  };
+  const card = {
+    messageId: row.message_id,
+    approvalId: row.approval_id,
+    threadId: row.thread_id,
+    chatClearedAt: row.chat_cleared_at,
+    kind: 'schedulePause' as const,
+    account: '',
+    recipients: [],
+    subject: before.title,
+    body: '',
+    scheduleTarget: target,
+  };
+  const digest = createHash('sha256')
+    .update(JSON.stringify([card, row.action, row.args, row.instruction_change]))
+    .digest('hex');
+  return { ...card, digest };
+}
 
 export function cedarApprovalReview(row: CedarApprovalRow) {
   if (row.action === cedarCalendarCreateAction) return cedarCalendarCreateReview(row);

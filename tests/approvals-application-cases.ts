@@ -3029,6 +3029,118 @@ export const approvalCases = inParts(
       );
 
       await inPart(
+        'Cedar reviews the exact enabled schedule before recording a pause',
+        async () => {
+          const { id: threadId } = await activeThread();
+          const { at: chatClearedAt } = (
+            await pool.query(
+              `SELECT ${chatClearMarkerSql} AS at FROM threads WHERE id=$1 AND owner_id=$2`,
+              [threadId, ownerId],
+            )
+          ).rows[0];
+          const relay = (method: 'GET' | 'POST', url: string, payload?: object) =>
+            application.app.inject({
+              method,
+              url,
+              payload,
+              headers: { host: `localhost:${port}`, authorization: `Bearer ${cedarToken}` },
+            });
+          for (const outcome of ['approve', 'decline', 'edited', 'legacy'] as const) {
+            const schedule = await reminder({
+              title: 'Morning reminders',
+              prompt: 'Private fixture instructions stay in Nod.',
+            });
+            try {
+              const text = 'Pause my morning reminders ' + randomUUID();
+              plans.set(text, { action: 'schedule_pause', args: { id: schedule.id }, once: true });
+              const messageId = randomUUID();
+              const sent = await relay('POST', cedarChannel.messagesPath, {
+                messageId,
+                threadId,
+                chatClearedAt,
+                text,
+              });
+              assert.equal(sent.statusCode, 202, sent.body);
+              await application.channels!.drain();
+              const { turn_id: turnId } = (
+                await pool.query('SELECT turn_id FROM channel_inbox WHERE message_id=$1', [
+                  messageId,
+                ])
+              ).rows[0];
+              await waitFor(turnId, 'waiting');
+              const [a] = await approvalsFor(turnId);
+              assert.equal(a.action, 'NOD_schedule_pause');
+              if (outcome === 'legacy')
+                await pool.query("UPDATE approvals SET action='NOD_schedule_cancel' WHERE id=$1", [
+                  a.id,
+                ]);
+              await application.channels!.drain();
+              const find = async (url: string) =>
+                (await relay('GET', url))
+                  .json()
+                  .cards.find((c: { approvalId: string }) => c.approvalId === a.id);
+              assert.equal(await find(cedarChannel.approvalsPath), undefined);
+              const card = await find(cedarChannel.approvalsPath + '?schedulePause=1');
+              assert.ok(card);
+              assert.deepEqual(card.scheduleTarget, {
+                id: schedule.id,
+                revision: a.expected_revision,
+                enabled: true,
+              });
+              assert.equal(card.subject, 'Morning reminders');
+              assert.doesNotMatch(JSON.stringify(card), /Private fixture instructions/);
+              // A linked ID alone cannot vouch for a modified proposal or hidden schedule edits.
+              await pool.query(
+                'UPDATE approvals SET args=args||\'{"extra":true}\'::jsonb WHERE id=$1',
+                [a.id],
+              );
+              assert.equal(await find(cedarChannel.approvalsPath + '?schedulePause=1'), undefined);
+              await pool.query("UPDATE approvals SET args=args-'extra' WHERE id=$1", [a.id]);
+              const vote = {
+                threadId,
+                chatClearedAt,
+                approvalId: a.id,
+                messageId: a.confirmation_message_id,
+                digest: card.digest,
+                approved: outcome !== 'decline',
+              };
+              if (outcome === 'edited') {
+                await request('PATCH', `/api/schedules/${schedule.id}`, {
+                  title: 'An edited reminder',
+                });
+                assert.equal(
+                  (await relay('POST', cedarChannel.decisionsPath, vote)).statusCode,
+                  409,
+                );
+                assert.equal(
+                  await find(cedarChannel.approvalsPath + '?schedulePause=1'),
+                  undefined,
+                );
+              } else {
+                const result = await relay('POST', cedarChannel.decisionsPath, vote);
+                assert.equal(result.statusCode, 200, result.body);
+                const [decision] = await approvalsFor(turnId);
+                await waitFor(decision.execution_turn_id, 'succeeded');
+                assert.equal(
+                  (await relay('POST', cedarChannel.decisionsPath, vote)).statusCode,
+                  409,
+                );
+              }
+              const saved = (
+                await pool.query('SELECT enabled FROM schedules WHERE owner_id=$1 AND id=$2', [
+                  ownerId,
+                  schedule.id,
+                ])
+              ).rows[0];
+              assert.equal(saved.enabled, outcome === 'decline' || outcome === 'edited');
+            } finally {
+              await request('DELETE', `/api/schedules/${schedule.id}`);
+            }
+          }
+        },
+      );
+
+      await inPart(
         'Cedar Gmail send buttons bind a real approval to its original account',
         async () => {
           const { id: threadId } = await activeThread();
