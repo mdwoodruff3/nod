@@ -241,9 +241,12 @@ interface ChannelOptions {
   activity?: () => Promise<LiveWork[]>;
   commandReply?: (
     command: 'memory' | 'usage',
-    client: PoolClient,
-    threadId: string | null,
-  ) => Promise<{ text: string; attachments: Artifact[]; presentation?: ChannelPresentation }>;
+  ) => Promise<
+    (
+      client: PoolClient,
+      threadId: string | null,
+    ) => Promise<{ text: string; attachments: Artifact[]; presentation?: ChannelPresentation }>
+  >;
   taskCommand?: (
     client: PoolClient,
     command: 'tasks' | 'status' | 'stop' | 'clear',
@@ -712,6 +715,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
   ALTER TABLE channel_outbox ADD COLUMN IF NOT EXISTS live_status text;
   CREATE INDEX IF NOT EXISTS channel_inbox_pending ON channel_inbox(state,created_at);
   CREATE INDEX IF NOT EXISTS channel_outbox_pending ON channel_outbox(state,created_at);
+  CREATE INDEX IF NOT EXISTS channel_outbox_source ON channel_outbox(source_id);
   CREATE INDEX IF NOT EXISTS channel_inbox_turn ON channel_inbox(turn_id);
   CREATE INDEX IF NOT EXISTS channel_inbox_channel ON channel_inbox(owner_id,channel,state,received_at DESC)`);
   await pool.query(
@@ -1233,7 +1237,11 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
     );
   }
 
-  async function recordCedarCommand(client: PoolClient, input: CedarCommand) {
+  async function recordCedarCommand(
+    client: PoolClient,
+    input: CedarCommand,
+    compose?: Awaited<ReturnType<NonNullable<typeof options.commandReply>>>,
+  ) {
     const task = options.taskCommand;
     if (!task) return;
     const sourceId = `cedar-command:${input.requestId}`;
@@ -1306,8 +1314,8 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       return { afterCommit: async () => options.refresh?.() };
     }
     if (input.command === 'memory' || input.command === 'usage') {
-      if (!options.commandReply) throw new Error('Channel reports unavailable.');
-      const report = await options.commandReply(input.command, client, input.threadId);
+      if (!compose) throw new Error('Channel reports unavailable.');
+      const report = await compose(client, input.threadId);
       await saveReply(client, sourceId, input.threadId, {
         text: input.command === 'memory' ? 'Memory report' : 'Usage report',
         attachments: report.attachments,
@@ -2018,13 +2026,24 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
       const command = replyCommand.exec(text.trim())?.[1]?.toLowerCase();
       if (command && commandReply && !hasMedia) {
         const name = command === 'usage' ? 'usage' : 'memory';
-        await transaction(
-          (client) =>
-            replyWithoutTurn(client, { ...identity, sourceId, threadId, sentAt, text }, (thread) =>
-              commandReply(name, client, thread),
-            ),
-          pool,
+        if (closed || replacing || receiveSignal.aborted || !permitted(identity))
+          throw new Error('Channel configuration changed.');
+        const existing = await pool.query(
+          'SELECT 1 FROM channel_inbox WHERE source_id=$1 AND owner_id=$2',
+          [sourceId, ownerId],
         );
+        if (!existing.rowCount) {
+          const compose = await commandReply(name);
+          await transaction(
+            (client) =>
+              replyWithoutTurn(
+                client,
+                { ...identity, sourceId, threadId, sentAt, text },
+                (thread) => compose(client, thread),
+              ),
+            pool,
+          );
+        }
         options.refresh?.();
         void drain();
         return;
@@ -3691,11 +3710,16 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
           if (options.admission && !release)
             return reply.code(503).send({ error: 'Cedar channel is unavailable.' });
           try {
+            const command = parsed.data.command;
+            const compose =
+              command === 'usage' || command === 'memory'
+                ? await options.commandReply?.(command)
+                : undefined;
             const recorded = await transaction(
               async (client) => {
                 const thread = await lock(client);
                 if (!ready() || thread.id !== parsed.data.threadId) return;
-                return recordCedarCommand(client, parsed.data);
+                return recordCedarCommand(client, parsed.data, compose);
               },
               pool,
               receiving.signal,

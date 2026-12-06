@@ -27,7 +27,7 @@ export async function applyTaskInput(
   const {
     rows: [task],
   } = await client.query<{ revision: number; session_id: string }>(
-    "UPDATE tasks SET revision=revision+1,state='open',closed_at=NULL,turn_id=$3,updated_at=now() WHERE id=$1 AND owner_id=$2 RETURNING revision,session_id",
+    "UPDATE tasks SET revision=revision+1,state='open',closed_at=NULL,finish_message_id=NULL,turn_id=$3,updated_at=now() WHERE id=$1 AND owner_id=$2 RETURNING revision,session_id",
     [taskId, ownerId, turnId],
   );
   if (!task) throw new Error('The task is no longer available for this reply.');

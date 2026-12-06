@@ -412,13 +412,18 @@ export function createActivity({
     keepAwake.set(working);
   }
 
+  let scheduleRunsReady = false;
+
   async function readActivity(cedarConversation?: string): Promise<{
     work: LiveWork[];
     cedarProgress?: ActivitySnapshot['cedarProgress'];
   }> {
-    const runs = Boolean(
-      (await pool.query("SELECT to_regclass('schedule_runs') AS name")).rows[0]?.name,
-    );
+    if (!scheduleRunsReady) {
+      scheduleRunsReady = Boolean(
+        (await pool.query("SELECT to_regclass('schedule_runs') AS name")).rows[0]?.name,
+      );
+    }
+    const runs = scheduleRunsReady;
     const { rows } = await pool.query(query(runs, cedarConversation !== undefined), [
       ownerId,
       trimCharacters,
