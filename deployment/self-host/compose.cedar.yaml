@@ -7,6 +7,7 @@ services:
 
   cedar-proxy:
     image: caddy:2.11.7-alpine@sha256:eb4d35b7452d1ab6171fbdbe8d9275b2301dad6dad92115d91e19fb9b24d510f
+    restart: unless-stopped
     profiles: [cedar]
     user: '${NOD_COMPANION_UID:?Set the certificate owner UID}:${NOD_COMPANION_GID:?Set the certificate owner GID}'
     command: ['caddy', 'run', '--config', '/etc/caddy/Caddyfile', '--adapter', 'caddyfile']
