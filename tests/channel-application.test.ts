@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { setTimeout as wait } from 'node:timers/promises';
+import { gzipSync } from 'node:zlib';
 import Fastify from 'fastify';
 import pg from 'pg';
 import { createChannelSettings } from '../src/server/channel-settings.ts';
@@ -4655,6 +4656,68 @@ test(
               files.map(({ bytes }) => bytes),
               bearer,
             );
+          const stickersCapability = await application.app.inject({
+            url: route + '&stickers=1',
+            headers: bearer,
+          });
+          assert.deepEqual(stickersCapability.json(), { ...capability.json(), stickers: true });
+          const webp = {
+            kind: 'sticker',
+            name: 'Synthetic.WeBp',
+            mimeType: 'image/webp',
+            bytes: Buffer.from('UklGRhwAAABXRUJQVlA4TA8AAAAvAUAAAAcQ/Y/+ByKi/wEA', 'base64'),
+          };
+          const webm = {
+            kind: 'sticker',
+            name: 'Synthetic.webm',
+            mimeType: 'video/webm',
+            bytes: Buffer.from(
+              'GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAKVEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEzTbuMU6uEHFO7a1OsggJ/7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjMuMS4xMDJXQYxMYXZmNjMuMS4xMDJEiYhAf0AAAAAAABZUrmvYrgEAAAAAAABP14EBc8WIJENoitx0m3WcgQAitZyDdW5kiIEAhoVWX1ZQOYOBASPjg4QHc1lA4JGwggIAuoHgmoECVbCEVbmBAVXugQDsAQAAAAAAAAIAABJUw2f+c3OfY8CAZ8iZRaOHRU5DT0RFUkSHjExhdmY2My4xLjEwMnNz2WPAi2PFiCRDaIrcdJt1Z8ikRaOHRU5DT0RFUkSHl0xhdmM2My4xLjEwMiBsaWJ2cHgtdnA5Z8ihRaOIRFVSQVRJT05Eh5MwMDowMDowMC41MDAwMDAwMDAAH0O2dUDD54EAo8WBAACAgkmDQgAf8A32ADgkHBhKEABYYfY/47Jo6Dr6QAAAAAAQEj1q5NNKmc8yRHhtoCUvABI9auTTSpnPMkR4baAlLwCjoYEAfQCGAECSnABQAQACACasAAAAAAAFXoxhLGBejGEsYKOygQD6AIYAQJKcAE7hAAGAYAAAAAAADgEJV9Afzo5ioZbnwBIAAQlX0B/OjmKhlufAEgCjoIEBdwCGAECSnABQAQABgCAAAAAAAAVejGEsYF6MYSxgHFO7a5G7j7OBALeK94EB8YIBtvCBAw==',
+              'base64',
+            ),
+          };
+          const tgs = {
+            kind: 'sticker',
+            name: 'Synthetic.tgs',
+            mimeType: 'application/x-tgsticker',
+            bytes: gzipSync(JSON.stringify({ layers: [], w: 16, h: 16, fr: 30, ip: 0, op: 3 })),
+          };
+          const wideCanvas = Buffer.concat([
+            webp.bytes.subarray(0, 12),
+            Buffer.from('565038580a00000000000000000200000000', 'hex'),
+            webp.bytes.subarray(12),
+          ]);
+          wideCanvas.writeUInt32LE(wideCanvas.length - 8, 4);
+          const nonVideoTrack = Buffer.from(webm.bytes);
+          const codec = nonVideoTrack.indexOf('V_VP9');
+          assert.ok(codec > 0);
+          nonVideoTrack.write('A_OPS', codec);
+          for (const file of [
+            { ...webp, bytes: wideCanvas },
+            { ...webm, bytes: nonVideoTrack },
+            { ...webm, bytes: webm.bytes.subarray(0, 8) },
+            { ...webp, mimeType: webm.mimeType },
+            { ...webp, bytes: tgs.bytes },
+            { ...tgs, bytes: gzipSync('{"unexpected":true}') },
+          ]) {
+            assert.equal((await send([file])).statusCode, 400);
+          }
+          assert.equal((await send([{ ...tgs, size: 65537 }])).statusCode, 413);
+          const stickerMessage = { ...context, messageId: randomUUID() };
+          const stickers = [webp, tgs, webm, { ...webm, kind: undefined }];
+          const stickerReceipt = await send(stickers, stickerMessage);
+          assert.equal(stickerReceipt.statusCode, 202, stickerReceipt.body);
+          assert.deepEqual((await send(stickers, stickerMessage)).json(), stickerReceipt.json());
+          const stored = (
+            await pool.query('SELECT attachments FROM messages WHERE id=$1 AND owner_id=$2', [
+              stickerMessage.messageId,
+              ownerId,
+            ])
+          ).rows[0].attachments;
+          assert.deepEqual(
+            stored.map((file: MessagingAttachment) => [file.name, file.mimeType, file.source]),
+            stickers.map((file) => [file.name, file.mimeType, file.kind]),
+          );
           const [voice, phoneCard, emailCard, location] = parts;
           for (const input of [
             [{ ...voice, kind: 'unknown' }],

@@ -4,6 +4,7 @@ import type { Pool } from 'pg';
 import { z } from 'zod';
 import type { MessagingAttachment } from '../ports/messaging.ts';
 import { cedarChannel, cedarMessageBody } from '../shared/cedar-channel.ts';
+import { checkCedarSticker, stickerLimit } from './cedar-sticker.ts';
 import { sharedLocation } from '../shared/channel-content.ts';
 import { chatClearMarkerSql } from './turn-chain.ts';
 
@@ -21,7 +22,7 @@ const pin = sharedLocation.pick({ latitude: true, longitude: true }).strict();
 const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
 const descriptor = z.strictObject({
-  kind: z.enum(['voice', 'contact', 'location']).optional(),
+  kind: z.enum(['voice', 'contact', 'location', 'sticker']).optional(),
   name: z
     .string()
     .min(1)
@@ -145,12 +146,16 @@ function checkPin(bytes: Buffer) {
     throw invalid();
 }
 
-function reviewedAttachment(
+async function reviewedAttachment(
   { kind, ...file }: z.infer<typeof descriptor>,
   bytes: Buffer,
-): MessagingAttachment {
+  signal: AbortSignal,
+): Promise<MessagingAttachment> {
   const attachment = { ...file, read: async () => bytes };
   switch (kind) {
+    case 'sticker':
+      await checkCedarSticker(file.mimeType, bytes, signal);
+      return { ...attachment, source: 'sticker' };
     case 'voice':
       checkVoice(bytes);
       return { ...attachment, voice: true };
@@ -200,8 +205,14 @@ export async function readCedarUpload(request: FastifyRequest, signal: AbortSign
         if (input.files.reduce((total, file) => total + file.size, 0) > cedarUploadFileBytes)
           throw tooLarge();
         if (input.files.filter((file) => file.kind === 'voice').length > 1) throw invalid();
-        for (const { kind, mimeType, size } of input.files) {
+        for (const { kind, mimeType, size, name } of input.files) {
           if (!kind) continue;
+          if (kind === 'sticker') {
+            const limit = stickerLimit(name, mimeType);
+            if (!limit) throw invalid();
+            if (size > limit) throw tooLarge();
+            continue;
+          }
           const policy = reviewedMedia[kind];
           if (mimeType !== policy.mimeType) throw invalid();
           if (size > policy.maxBytes) throw tooLarge();
@@ -228,7 +239,7 @@ export async function readCedarUpload(request: FastifyRequest, signal: AbortSign
       }
       if (part.file.truncated || read !== expected.size) throw invalid();
       const bytes = Buffer.concat(chunks, read);
-      attachments.push(reviewedAttachment(expected, bytes));
+      attachments.push(await reviewedAttachment(expected, bytes, signal));
     }
   } catch (error) {
     signal.throwIfAborted();

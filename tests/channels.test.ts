@@ -51,7 +51,7 @@ import { loadAudioWaveform } from '../src/web/lib/audio-waveform.ts';
 import { contactCards } from '../src/shared/channel-content.ts';
 import { contactAttachment } from '../src/providers/chat-sdk/content.ts';
 import { gzipSync } from 'node:zlib';
-import { decodeSticker } from '../src/web/lib/sticker.ts';
+import { decodeSticker } from '../src/shared/sticker.ts';
 import { runProcess } from '../src/providers/process.ts';
 
 test('TGS previews decode vector animation and refuse expansion, expression and external asset input', async () => {

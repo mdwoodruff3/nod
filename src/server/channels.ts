@@ -3411,7 +3411,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
           },
         );
       }
-      app.get<{ Querystring: { media?: string } }>(
+      app.get<{ Querystring: { media?: string; stickers?: string } }>(
         cedarChannel.attachmentsPath,
         async (request, reply) => {
           if (!request.headers.authorization)
@@ -3420,6 +3420,7 @@ export async function createChannels(pool: Pool, options: ChannelOptions) {
             version: 1,
             attachments: uploadsReady(),
             ...(request.query.media === '1' ? { reviewedMedia: true } : {}),
+            ...(request.query.stickers === '1' ? { stickers: true } : {}),
           };
         },
       );
