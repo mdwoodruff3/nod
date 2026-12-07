@@ -38,6 +38,7 @@ import {
 } from '../ports/agent.ts';
 import type { Computer, Workspace, WorkspaceSession } from '../ports/computer.ts';
 import { BrowserActionError } from '../ports/computer.ts';
+import { ScheduledAppReadError } from '../ports/integrations.ts';
 import { threadIdentity } from '../ports/thread-identity.ts';
 import {
   compactHistory,
@@ -181,6 +182,15 @@ const confirmationNotice = 'The confirmation question is in chat. Wait for the r
 const reportingTools = new Set(['ask_user', 'send_message', 'share_file']);
 const reportingTaskActions = new Set(['finish', 'list', 'stop', 'update']);
 const limitActions = new Set(['usage_get', 'limits_update']);
+const handedOffTools = new Set([
+  ...reportingTools,
+  'create_audio',
+  'memory',
+  'nod',
+  'react_to_message',
+  'skills',
+  'task',
+]);
 const dollars = (value: number) => `$${Number.isInteger(value) ? value : value.toFixed(2)}`;
 const delimitedTools = new Set([
   'read_source',
@@ -388,6 +398,9 @@ export function createAgentRuntime(dependencies: {
     let contextExhausted = false;
     let modelFailure: ModelFailure | undefined;
     let modelIncomplete: 'output' | 'context' | undefined;
+    let scheduledReadFailure: string | undefined;
+    let fallbackSucceeded = false;
+    let scheduleCompleted = false;
     const progress = toolProgress();
     let completed = false;
     let lastReply = '';
@@ -435,6 +448,8 @@ export function createAgentRuntime(dependencies: {
     let answered = false;
     let lastNote = '';
     let reported = false;
+    let taskRecorded = false;
+    let languageChecked = false;
     let finalDelivered = false;
     let requestRevision = 0;
     let taskStartRevision: number | undefined;
@@ -695,6 +710,32 @@ export function createAgentRuntime(dependencies: {
             );
         }
         if (
+          context.taskContext &&
+          context.currentLanguage &&
+          !languageChecked &&
+          name === 'send_message' &&
+          (params as { intent?: unknown } | null)?.intent === 'final'
+        ) {
+          languageChecked = true;
+          const latest = await context.currentLanguage().catch(() => undefined);
+          if (latest?.owner && latest.owner.at > (context.conversationLanguage?.owner?.at ?? '')) {
+            context.conversationLanguage = latest;
+            throw new Error(
+              `Not sent: the owner wrote again after this task started (${latest.owner.at}): ${JSON.stringify(latest.owner.text)}. Write this message in the language of that latest message unless it is too short to tell, then call send_message again.`,
+            );
+          }
+        }
+        if (
+          coordinator &&
+          !nested &&
+          taskStartRevision === revision &&
+          !owed.length &&
+          !handedOffTools.has(name)
+        )
+          throw new Error(
+            'Not run: this request is already handed to a task, which does this work. Do not repeat it in chat. Start a task for any other request, or end the turn.',
+          );
+        if (
           context.spendingLimitReached &&
           !reportingTools.has(name) &&
           !(name === 'nod' && limitActions.has(String((params as { action?: unknown })?.action)))
@@ -779,16 +820,34 @@ export function createAgentRuntime(dependencies: {
           assertActive();
           await context.emit('tool_start', label, event({ command }));
           assertActive();
+          const reply =
+            name === 'send_message'
+              ? (params as { intent?: unknown; scheduleCompleted?: unknown } | null)
+              : null;
+          if (
+            reply?.scheduleCompleted &&
+            (!scheduledReadFailure || !fallbackSucceeded || reply.intent !== 'final')
+          )
+            throw new Error(
+              'scheduleCompleted is only for a final result after another tool in this run fulfilled the schedule despite a connection service refusal.',
+            );
+          if (scheduledReadFailure && reply?.intent === 'final' && !reply.scheduleCompleted)
+            throw new Error(
+              'A connection service refusal blocked this scheduled run. Send a final result only with scheduleCompleted true after another tool fulfilled the schedule. Otherwise end without a final reply: Nod reports the failure to the owner.',
+            );
           const output = await untilAborted(nestedCalls.run(nested, execute), signal);
           signal.throwIfAborted();
+          if (scheduledReadFailure && name !== 'send_message') fallbackSucceeded = true;
           if (name === 'computer') learnComputerApps(params, output);
           if (
-            name === 'send_message' &&
-            (params as { intent?: unknown } | null)?.intent === 'final'
+            reply?.intent === 'final' &&
+            (output as ReplyDelivery).delivered &&
+            revision === requestRevision
           ) {
-            const delivery = output as ReplyDelivery;
-            if (delivery.delivered && revision === requestRevision) finalDelivered = true;
+            finalDelivered = true;
+            scheduleCompleted = reply.scheduleCompleted === true;
           }
+          if (name === 'task' || name === 'share_file') taskRecorded = true;
           if (
             name === 'send_message' ||
             name === 'create_audio' ||
@@ -889,6 +948,12 @@ export function createAgentRuntime(dependencies: {
               ? { failure: error instanceof MessageRejectedError ? error.reason : 'delivery' }
               : {}),
           });
+          if (!signal.aborted && error instanceof ScheduledAppReadError) {
+            scheduledReadFailure ??= failure;
+            throw new Error(
+              `${failure}\nContinue with any available fallback. If you fulfill the schedule another way, use send_message with intent "final" and scheduleCompleted true. Use empty text if no reply is needed. If this refusal still prevents completion, end without a final reply: Nod marks the run failed, tells the owner why, and does not retry it.`,
+            );
+          }
           if (
             !signal.aborted &&
             !stopped &&
@@ -1054,7 +1119,9 @@ export function createAgentRuntime(dependencies: {
                     },
                     { additionalProperties: false },
                   )
-                : tool.parameters;
+                : name === 'send_message' && !context.background
+                  ? Type.Omit(tool.parameters, ['scheduleCompleted'])
+                  : tool.parameters;
             const deferredByRole = coordinator && (name === 'computer' || name === 'files');
             const eager = Boolean(tool.eager && !deferredByRole);
             const deferred = (tool as Partial<Pick<AgentTool, 'deferred'>>).deferred;
@@ -1846,6 +1913,34 @@ export function createAgentRuntime(dependencies: {
         }
       }
       if (
+        context.taskContext &&
+        !context.automatic &&
+        !context.scheduledRun &&
+        status === 'succeeded' &&
+        !stopped &&
+        !reported &&
+        !taskRecorded &&
+        !scheduleObserved &&
+        !lastNote &&
+        !finalText.trim()
+      ) {
+        try {
+          await session!.prompt(
+            instruct(
+              'You ended this task without sending anything, so the owner has no result. Call send_message {intent:"final"} now with the result of the task, or with what blocked it and the closest next step. Use ask_user only when blocked on a necessary question.',
+            ),
+            [],
+            undefined,
+          );
+          await settlePrompt();
+        } catch (error) {
+          if (stopped || signal.aborted) throw error;
+          modelError = undefined;
+          modelIncomplete = undefined;
+          contextExhausted = false;
+        }
+      }
+      if (
         speaks &&
         !context.proactivity &&
         status === 'succeeded' &&
@@ -1867,6 +1962,8 @@ export function createAgentRuntime(dependencies: {
           : '';
       waitingForUser = status !== 'succeeded';
       completed = true;
+      if (status === 'succeeded' && scheduledReadFailure && !scheduleCompleted)
+        return { status: 'failed', error: scheduledReadFailure };
       if (!compactedDuringTurn) preparedMemory?.commit();
       return {
         status,
