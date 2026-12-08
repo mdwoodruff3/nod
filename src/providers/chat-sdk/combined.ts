@@ -55,9 +55,6 @@ export function combineMessagingTransports(
       if (!transport) throw new Error('Channel is not configured.');
       return transport.post(input);
     },
-    canDeliverLiteral(input) {
-      return forChannel(input.channelId)?.canDeliverLiteral?.(input) ?? false;
-    },
     async react(input) {
       return (await forChannel(input.channelId)?.react?.(input)) ?? 'unsupported';
     },
@@ -141,9 +138,6 @@ export function createRegisteredMessagingTransport(
       if (input.channelId !== id || !channel()) throw new Error('Channel is not configured.');
       return source.post(input);
     },
-    ...(source.canDeliverLiteral && {
-      canDeliverLiteral: (input) => source.canDeliverLiteral!(input),
-    }),
     ...(source.react && { react: (input) => source.react!(input) }),
     ...(source.presence && { presence: (input) => source.presence!(input) }),
     ...(source.progress && { progress: (input) => source.progress!(input) }),

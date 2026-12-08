@@ -49,6 +49,10 @@ import {
   IntegrationConnectionError,
   IntegrationInboxTransientError,
   IntegrationPermissionError,
+  awaitScheduledReadRetry,
+  randomScheduledReadRetryDelayMs,
+  scheduledReadRetryDelayMaxMs,
+  scheduledReadRetryDelayMinMs,
   type IntegrationFile,
   type IntegrationProvider,
   type IntegrationService,
@@ -2362,6 +2366,7 @@ test('managed integration requests bind SDK calls to a private persisted install
   let uploadResponse = 'nod-file.synthetic-owned-capability';
   let uploadName = 'synthetic.bin';
   let uploadRefusal: { error: string; status: number } | undefined;
+  let uploadBlock: Headers | undefined;
   let pairingStatus: unknown = { pairingConfirmed: false };
   let expectedToolkit = 'gmail';
   let expectedReconnectAccountId: string | undefined;
@@ -2496,6 +2501,11 @@ test('managed integration requests bind SDK calls to a private persisted install
         mimeType: 'application/octet-stream',
         data: 'AP/+CkGA',
       });
+      if (uploadBlock)
+        return new Response('<html>private-fixture-response-body</html>', {
+          status: 403,
+          headers: uploadBlock,
+        });
       if (uploadRefusal)
         return Response.json({ error: uploadRefusal.error }, { status: uploadRefusal.status });
       return Response.json({
@@ -2784,6 +2794,33 @@ test('managed integration requests bind SDK calls to a private persisted install
   await assert.rejects(
     session.upload!('GMAIL_SEND_EMAIL', file, undefined, 'ca_fixture_proxy'),
     (error: Error) => /HTTP 503\./.test(error.message) && !error.message.includes('synthetic'),
+  );
+  uploadRefusal = undefined;
+  for (const ray of ['230b030023ae2822-SJC', 'private-fixture-ray', undefined]) {
+    uploadBlock = new Headers({ 'content-type': 'text/html; charset=UTF-8' });
+    if (ray) uploadBlock.set('cf-ray', ray);
+    await assert.rejects(
+      session.upload!('GMAIL_SEND_EMAIL', file, undefined, 'ca_fixture_proxy'),
+      (error: Error & { status?: number }) => {
+        assert.equal(error.status, 403);
+        assert.match(
+          error.message,
+          /^The file upload received HTTP 403 at \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/,
+        );
+        assert.doesNotMatch(error.message, /private-fixture|connecting again/);
+        assert.equal(
+          error.message.includes('(Cloudflare Ray ID 0x230b030023ae2822-SJC)'),
+          ray === '230b030023ae2822-SJC',
+        );
+        return true;
+      },
+    );
+  }
+  uploadBlock = undefined;
+  uploadRefusal = { error: 'synthetic-private-detail', status: 403 };
+  await assert.rejects(
+    session.upload!('GMAIL_SEND_EMAIL', file, undefined, 'ca_fixture_proxy'),
+    /HTTP 403\./,
   );
   uploadRefusal = undefined;
   const beforeInvalidUpload = calls.length;
@@ -13502,6 +13539,45 @@ test('connection service refusals pause the install from Retry-After or a growin
   assert.equal(waited(), 60);
 });
 
+test('a scheduled read retry delay is drawn uniformly within bounds and is not forced to one value', () => {
+  const draws = Array.from({ length: 200 }, () => randomScheduledReadRetryDelayMs());
+  for (const value of draws) {
+    assert.ok(value >= scheduledReadRetryDelayMinMs);
+    assert.ok(value <= scheduledReadRetryDelayMaxMs);
+  }
+  assert.ok(new Set(draws).size > 1);
+  assert.equal(
+    randomScheduledReadRetryDelayMs(() => 0),
+    scheduledReadRetryDelayMinMs,
+  );
+  assert.equal(
+    randomScheduledReadRetryDelayMs(() => 1),
+    scheduledReadRetryDelayMaxMs,
+  );
+});
+
+test('the scheduled read retry wait fires only after its delay and is cut short by an abort', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let fired = false;
+  const waited = awaitScheduledReadRetry(10_000).then(() => {
+    fired = true;
+  });
+  t.mock.timers.tick(9_999);
+  await Promise.resolve();
+  assert.equal(fired, false);
+  t.mock.timers.tick(1);
+  await waited;
+  assert.equal(fired, true);
+  t.mock.timers.reset();
+  const controller = new AbortController();
+  const aborted = awaitScheduledReadRetry(10_000, controller.signal);
+  controller.abort(new Error('Synthetic stop.'));
+  await assert.rejects(aborted, /Synthetic stop\./);
+  const preAborted = new AbortController();
+  preAborted.abort(new Error('Already stopped.'));
+  await assert.rejects(awaitScheduledReadRetry(10_000, preAborted.signal), /Already stopped\./);
+});
+
 test('refusals of requests sent during a pause leave the pause as the first refusal set it', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const service = await connectionServiceFixture(t);
@@ -13606,7 +13682,7 @@ test(
     ];
     await Promise.all(
       background().map((read) =>
-        assert.rejects(read, (error: Error & { status?: number }) => {
+        assert.rejects(read, (error: Error & { status?: number; code?: string }) => {
           assert.ok(
             error.message.includes(
               `rate limiting this install (installation_busy, HTTP 429), so Nod is not calling it until ${until}`,
@@ -13614,6 +13690,7 @@ test(
           );
           assert.match(error.message, /Do not retry this source now/);
           assert.equal(error.status, 429);
+          assert.equal(error.code, 'installation_busy');
           return true;
         }),
       ),
@@ -13703,9 +13780,10 @@ for (const [status, code] of [
           channel: 'C0SYNTHETIC',
           text: 'Synthetic update',
         }),
-        (error: Error & { notRun?: boolean; upstreamStatus?: number }) => {
+        (error: Error & { notRun?: boolean; upstreamStatus?: number; code?: string }) => {
           assert.match(error.message, new RegExp(`${code}. HTTP ${status}`));
           assert.equal(error.upstreamStatus, status);
+          assert.equal(error.code, code);
           assert.equal(error.notRun, true);
           return true;
         },

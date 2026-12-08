@@ -1389,7 +1389,10 @@ export async function cancelTurns(
     ids: current.rows.map((row) => row.id as string),
     browsers: [
       ...new Set(
-        current.rows.map((row) => row.session_id as string).filter((id) => id !== threadId),
+        [
+          ...current.rows.map((row) => row.session_id as string),
+          ...tasks.map((task) => task.sessionId),
+        ].filter((id) => id !== threadId),
       ),
     ],
   };
@@ -1775,6 +1778,8 @@ function interruption(paused: boolean, desktop: boolean | undefined) {
       }
     : { reason: 'It stopped partway because Nod was paused for more than a minute' };
 }
+
+const runtimeLimitCause = { reason: 'It reached the 30-minute limit for one run and was stopped' };
 
 const offlineCause =
   /\(transport cause: (ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH|ENETDOWN)\)\s*\[request phase: [^\]]*\]$/;
@@ -3623,7 +3628,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         turnId,
         dependencies.present,
         'This turn reached its 30-minute runtime limit and was stopped.',
-        { expected: true, failure: 'unknown' },
+        { expected: true, failure: 'unknown', cause: runtimeLimitCause },
       );
       return;
     }
@@ -3635,7 +3640,16 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
         turnId,
         dependencies.present,
         result.error ?? 'The connection service refused a scheduled app read.',
-        { expected: true, failure },
+        {
+          expected: true,
+          failure,
+          cause: {
+            reason: (result.error ?? 'The connection service refused a scheduled app read.').slice(
+              0,
+              2_000,
+            ),
+          },
+        },
       );
       return;
     }
@@ -3655,7 +3669,7 @@ async function executeTurn(turn: any, dependencies: ThreadDependencies) {
           turnId,
           dependencies.present,
           'This turn reached its 30-minute runtime limit and was stopped.',
-          { expected: true, failure: 'unknown' },
+          { expected: true, failure: 'unknown', cause: runtimeLimitCause },
         );
         return;
       }

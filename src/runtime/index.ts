@@ -190,6 +190,7 @@ const handedOffTools = new Set([
   'react_to_message',
   'skills',
   'task',
+  'tool_search',
 ]);
 const dollars = (value: number) => `$${Number.isInteger(value) ? value : value.toFixed(2)}`;
 const delimitedTools = new Set([
@@ -482,8 +483,8 @@ export function createAgentRuntime(dependencies: {
     let screened = false;
     const speaks = !context.proactivity && (!context.background || Boolean(context.taskContext));
     const isQuietScheduleSignal = (value: string) =>
-      /^\s*`?NO_REPLY`?(?:\b|$)/i.test(value) ||
-      (value.trim().length <= 200 && /\bNO_REPLY\b/i.test(value));
+      /^\s*`?NO_REPLY`?(?!@)(?:\b|$)/i.test(value) ||
+      (value.trim().length <= 200 && /\bNO_REPLY\b(?!@)/i.test(value));
     const isQuietNudgeReply = (value: string) => {
       if (isQuietScheduleSignal(value)) return true;
       const trimmed = value.trim();
@@ -847,7 +848,14 @@ export function createAgentRuntime(dependencies: {
             finalDelivered = true;
             scheduleCompleted = reply.scheduleCompleted === true;
           }
-          if (name === 'task' || name === 'share_file') taskRecorded = true;
+          if (
+            name === 'share_file' ||
+            (name === 'task' &&
+              ['finish', 'stop', 'update'].includes(
+                String((params as { action?: unknown } | null)?.action),
+              ))
+          )
+            taskRecorded = true;
           if (
             name === 'send_message' ||
             name === 'create_audio' ||
@@ -1785,7 +1793,7 @@ export function createAgentRuntime(dependencies: {
           : resumed
             ? 'reuse'
             : 'record';
-      if (compact) forgetSentMemory(sessionId, sentMemory);
+      if (compact || !resumed) forgetSentMemory(sessionId, sentMemory);
       const preparedMemory =
         !compact && context.memoryBrief
           ? prepareSentMemory(sessionId, context.memoryBrief, memoryMode, sentMemory)
@@ -1999,7 +2007,12 @@ export function createAgentRuntime(dependencies: {
               { execution },
             )
             .catch(() => {});
-        if (sessionId !== threadId && !waitingForUser && (browsed || context.resumed))
+        if (
+          sessionId !== threadId &&
+          !context.taskContext &&
+          !waitingForUser &&
+          (browsed || context.resumed)
+        )
           await computer.clear(browserId).catch(() => {});
         finished();
       }
