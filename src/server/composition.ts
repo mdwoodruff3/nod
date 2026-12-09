@@ -416,6 +416,7 @@ export function createDefaultAdapters(
     keyStore,
     backend: createPiModelBackend(),
     origin: publicOrigin,
+    desktop: desktopMode,
     bootstrap,
     changed: refresh,
   });
