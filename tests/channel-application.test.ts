@@ -1295,7 +1295,7 @@ test(
           NOD_AUTH_TOKEN: authToken,
           NOD_CEDAR_CHANNEL_ENABLED: 'true',
         });
-        const transport = optedIn.messagingSetup!.create({});
+        const transport = await optedIn.messagingSetup!.create({});
         try {
           assert.equal(defaults.messagingSetup!.cedarRelay, false);
           assert.equal(optedIn.messagingSetup!.cedarRelay, true);
@@ -1344,7 +1344,7 @@ test(
       });
       try {
         for (const expected of [1, 2]) {
-          const live = withCedar.messagingSetup!.create({});
+          const live = await withCedar.messagingSetup!.create({});
           try {
             assert.deepEqual(live.channels.map(({ id }) => id).sort(), [
               'cedar',
